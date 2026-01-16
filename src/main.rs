@@ -38,6 +38,7 @@ const RECENT_THRESHOLD_SECS: u64 = 300;
 #[derive(Debug, Clone)]
 struct Project {
     name: String,
+    path: String, // Full project path for filtering
     sessions: Vec<Session>,
 }
 
@@ -203,6 +204,9 @@ struct App {
     scroll_offset: usize,
     expanded_projects: HashSet<String>,
     selected_project_index: usize,
+    // Filter state
+    filter_cwd: bool,
+    cwd: PathBuf,
     // Alert state
     previous_active_states: HashMap<String, bool>,
     alert_projects: Vec<String>, // Projects that just became waiting
@@ -215,6 +219,7 @@ impl App {
 
         let claude_dir = home.join(".claude");
         let opencode_dir = home.join(".local/share/opencode");
+        let cwd = std::env::current_dir().unwrap_or_default();
 
         Ok(Self {
             projects: Vec::new(),
@@ -225,6 +230,8 @@ impl App {
             scroll_offset: 0,
             expanded_projects: HashSet::new(),
             selected_project_index: 0,
+            filter_cwd: false,
+            cwd,
             previous_active_states: HashMap::new(),
             alert_projects: Vec::new(),
         })
@@ -310,7 +317,7 @@ impl App {
 
                 if !sessions.is_empty() {
                     let key = project_name.to_lowercase();
-                    let project = Project { name: project_name, sessions };
+                    let project = Project { name: project_name, path: project_path, sessions };
                     merge_project(&mut projects_map, key, project);
                 }
             }
@@ -352,6 +359,12 @@ impl App {
                 },
             }
         });
+
+        // Filter by current directory if enabled
+        if self.filter_cwd {
+            let cwd_str = self.cwd.to_string_lossy();
+            projects.retain(|p| p.path == cwd_str);
+        }
 
         projects.truncate(MAX_PROJECTS);
         self.projects = projects;
@@ -709,6 +722,7 @@ impl App {
                 sessions.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
                 projects.push(Project {
                     name: project_name,
+                    path: worktree.to_string(),
                     sessions,
                 });
             }
@@ -953,6 +967,12 @@ impl App {
             self.selected_project_index = 0;
         }
     }
+
+    fn toggle_cwd_filter(&mut self) {
+        self.filter_cwd = !self.filter_cwd;
+        self.scroll_offset = 0;
+        self.selected_project_index = 0;
+    }
 }
 
 /// Format seconds as relative time (now, 5s, 3m, 2h)
@@ -1026,7 +1046,7 @@ fn ui(f: &mut Frame, app: &App) {
     render_header_minimal(f, app, chunks[0]);
     render_project_summary(f, app, chunks[1]);
     render_tree_view(f, app, chunks[2]);
-    render_footer(f, chunks[3]);
+    render_footer(f, app, chunks[3]);
 }
 
 fn calculate_summary_height(app: &App, width: u16) -> u16 {
@@ -1667,7 +1687,10 @@ fn group_tools_by_task<'a>(tools: &[&'a ToolUse]) -> Vec<(Option<&'a ToolUse>, V
     groups
 }
 
-fn render_footer(f: &mut Frame, area: Rect) {
+fn render_footer(f: &mut Frame, app: &App, area: Rect) {
+    let filter_label = if app.filter_cwd { "c ✓CWD" } else { "c CWD" };
+    let filter_color = if app.filter_cwd { Color::Green } else { Color::Yellow };
+
     let help_spans = vec![
         Span::styled(" ↑↓jk", Style::default().fg(Color::Yellow)),
         Span::styled(" Select  ", Style::default().fg(Color::DarkGray)),
@@ -1675,6 +1698,8 @@ fn render_footer(f: &mut Frame, area: Rect) {
         Span::styled(" Toggle  ", Style::default().fg(Color::DarkGray)),
         Span::styled("e", Style::default().fg(Color::Yellow)),
         Span::styled(" All  ", Style::default().fg(Color::DarkGray)),
+        Span::styled(filter_label, Style::default().fg(filter_color)),
+        Span::styled("  ", Style::default().fg(Color::DarkGray)),
         Span::styled("q", Style::default().fg(Color::Yellow)),
         Span::styled(" Quit", Style::default().fg(Color::DarkGray)),
     ];
@@ -1762,6 +1787,10 @@ fn main() -> Result<()> {
                             for name in project_names {
                                 app.toggle_project_expansion(&name);
                             }
+                        }
+                        KeyCode::Char('c') => {
+                            app.toggle_cwd_filter();
+                            app.refresh()?;
                         }
                         _ => {}
                     }
