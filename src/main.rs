@@ -1228,14 +1228,6 @@ fn render_header_minimal(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
-    let block = Block::default()
-        .title(Span::styled(" Projects ", Style::default().fg(Color::Cyan)))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
-
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
     if app.projects.is_empty() {
         let msg = Paragraph::new(vec![
             Line::from(""),
@@ -1250,19 +1242,17 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
             )),
         ])
         .alignment(Alignment::Center);
-        f.render_widget(msg, inner);
+        f.render_widget(msg, area);
         return;
     }
 
     // Determine column count based on width
-    let cols = column_count(inner.width);
+    let cols = column_count(area.width);
 
     if cols == 1 {
-        // Single column mode - original behavior
-        render_single_column(f, app, inner);
+        render_single_column(f, app, area);
     } else {
-        // Multi-column mode
-        render_multi_column(f, app, inner, cols);
+        render_multi_column(f, app, area, cols);
     }
 }
 
