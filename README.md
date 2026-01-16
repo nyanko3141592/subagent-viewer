@@ -9,6 +9,9 @@ A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode AI agent activi
 ## Features
 
 - **Real-time monitoring** - Auto-refreshes every 300ms + file change detection
+- **Card-style display** - Each project shown as a bordered card (kanban-style)
+- **Compact status icons** - Status shown with icons only (⟳ ✓ ⏸ ⏹)
+- **Input-waiting alert** - Red border + ⏹ icon for projects waiting for user input
 - **Multi-column layout** - 2 columns at 120+ width, 3 columns at 180+ width
 - **Project summary bar** - Quick overview of recent projects (last 5 min) with status icons
 - **Agent emoji indicators** - Shows running agents (🔍 Explore, 📝 Plan, 💻 Bash, etc.)
@@ -19,14 +22,13 @@ A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode AI agent activi
 - **Max 20 projects** - Shows up to 20 recent projects
 - **Tool usage tracking** - Color-coded display of tools (Bash, Read, Write, Task, etc.)
 - **Todo progress** - Shows current todos with completion status
-- **Active session indicators** - Green dot for active sessions (within 30 seconds)
+- **Active session indicators** - Green border for active sessions (within 30 seconds)
 - **TODOリスト詳細表示** - 各プロジェクトのTODOリストをツリー形式で表示（✓完了, ▶進行中, ○待機）
 - **Git Branch表示** - プロジェクト名の横に🌿アイコンとブランチ名を表示
-- **ツリービュー形式** - プロジェクトとツール使用履歴を階層的に表示
 - **サブエージェント進捗表示** - Task（サブエージェント）の詳細情報（タイプ、ステータス、実行時間、ツール数）
 - **スクロール機能** - j/k, d/u, g/G キーで上下スクロール
 - **コンテキスト使用量表示** - 200kに対する使用率をパーセント表示
-- **入力待ち検知** - Bash承認待ち、変更承認待ちなどの状態表示
+- **入力待ち検知** - 入力待ち状態は赤枠 + ⏹アイコンで強調表示
 - **アラート機能** - プロジェクトがアクティブ→待機に変わったときにターミナルベルで通知
 - **自動並べ替え** - 1分以上放置されたプロジェクトは自動的に下に移動
 - **マウススクロール対応** - マウスホイールでスクロール可能
@@ -92,35 +94,45 @@ The viewer will automatically:
 ### Example Output
 
 ```
- 🔭 aiwatch │ ● 2 active │ ⏱ 00:05:23
- ProjectA:⟳🔍 │ ProjectB:✓ │ ProjectC:⏸B        <- Summary bar
-┌─ Projects ─────────────────────────────────────────────┐
-│ ● 🤖 SubagentViewer (now) 📊 45k/200k (22%) ✓2 ○3    │
-│   ├─ ✓ 完了                                           │
-│   ├─ 📋 TODOs                                          │
-│   │  ├─ ▶ Add new features                            │
-│   │  └─ ✓ Write tests                                 │
-│   └─ 🤖 ⟳ Explore (12s) (2tools)                     │
-│      └─ Search codebase                               │
-│         ├─ Bash        cargo build                    │
-│         └─ Read        src/main.rs                    │
-└────────────────────────────────────────────────────────┘
- j/k ↑↓: Scroll │ g/G: Top/Bottom │ r: Refresh │ q: Quit
+ ● 2 実行中  ⏸ 1 待機中
+ ProjectA ⟳  │ ProjectB ✓  │ ProjectC ⏹       <- Summary bar (icons only)
+┌─ Projects ─────────────────────────────────────────────────────────────┐
+│ ┌─ ▼ SubagentViewer ⟳ ──────────────────────────┐  <- Green border     │
+│ │ 🤖 🌿main now 📊45k(22%) ✓2 ○3                │                      │
+│ │ 📋 TODOs                                       │                      │
+│ │   ▶ Add new features                           │                      │
+│ │   ✓ Write tests                                │                      │
+│ │ 🤖 ⟳ Explore (12s,2t)                          │                      │
+│ │    Bash Read Write                             │                      │
+│ └────────────────────────────────────────────────┘                      │
+│ ┌─ ▶ OtherProject ⏹ ────────────────────────────┐  <- Red border       │
+│ │ 🤖 5m 📊100k(50%)                              │     (input waiting)  │
+│ └────────────────────────────────────────────────┘                      │
+└─────────────────────────────────────────────────────────────────────────┘
+ e Fold/Unfold │ ↑↓jk Scroll │ q Quit
 ```
+
+**Card display features:**
+- **Green border**: Active project (activity within 30 seconds)
+- **Red border**: Waiting for user input (⏹ icon)
+- **Gray border**: Idle project
+- **▼/▶ icons**: Expanded/collapsed state
 
 **Multi-column layout (wide terminal):**
 ```
-┌─ Projects ──────────────────────────────────────────────────────────────┐
-│ ● 🤖 ProjectA         │ ● 🤖 ProjectB         │ ○ 🤖 ProjectC          │
-│   ├─ ⟳ 実行中         │   ├─ ✓ 完了           │   ├─ ⏸ 入力待ち        │
-│   └─ 🤖 ⟳ Explore     │   └─ 🤖 ✓ Plan        │   └─ ...               │
-└─────────────────────────────────────────────────────────────────────────┘
+┌─ ▼ ProjectA ⟳ ─────┐  ┌─ ▼ ProjectB ✓ ─────┐  ┌─ ▶ ProjectC ⏹ ─────┐
+│ 🤖 now 📊45k ✓2 ○3 │  │ 🤖 2m 📊80k        │  │ 🤖 5m 📊100k       │
+│ 📋 TODOs           │  │ 📋 TODOs           │  └─────────────────────┘
+│   ▶ Task 1         │  │   ✓ All done       │
+│ 🤖 ⟳ Explore       │  └─────────────────────┘
+└─────────────────────┘
 ```
 
 ### Key Bindings
 
 | Key | Action |
 |-----|--------|
+| `e` | Toggle expand/collapse all projects |
 | `j` / `↓` | Down 1 line |
 | `k` / `↑` | Up 1 line |
 | `d` | Down 10 lines (page down) |
@@ -149,17 +161,34 @@ It parses tool_use events from session logs and displays them grouped by project
 
 ## Display Legend
 
-### Project Header Symbols
+### Card Border Colors
+
+| Color | Meaning | Details |
+|-------|---------|---------|
+| Green | Active | Project had activity within the last 30 seconds |
+| Red | Input Waiting | Project is waiting for user input (⏹ status) |
+| Gray | Idle | No recent activity or other states |
+
+### Status Icons (Compact)
+
+| Icon | Meaning | Color | Details |
+|------|---------|-------|---------|
+| ⟳ | Running | Green/Cyan | Project is actively running |
+| ✓ | Completed | Green | Session completed successfully |
+| ⏸ | Waiting | Yellow | Waiting for Bash/File approval |
+| ⏹ | Input Waiting | Red | Waiting for user input (highlighted) |
+| ? | Unknown | Gray | Status could not be determined |
+
+### Project Card Symbols
 
 | Symbol | Meaning | Details |
 |--------|---------|---------|
-| ● | Active | Project had activity within the last 30 seconds. Green color indicates active state. |
-| ◐ | Recent | Project had activity within the last 5 minutes but not in the last 30 seconds. Yellow color. |
-| ○ | Idle | No activity in the last 5 minutes. Dark gray color. |
+| ▼ | Expanded | Project card is expanded, showing details |
+| ▶ | Collapsed | Project card is collapsed, showing only header |
 | 🤖 | Claude Code | This project is being monitored from Claude Code's session logs |
 | 🔓 | OpenCode | This project is being monitored from OpenCode's storage |
-| 🌿 | Git Branch | Shows the current git branch name for this project (e.g., `🌿 main`) |
-| 📊 | Context Usage | Token usage display with percentage (e.g., `45k/200k (22%)`) |
+| 🌿 | Git Branch | Shows the current git branch name for this project (e.g., `🌿main`) |
+| 📊 | Context Usage | Token usage display with percentage (e.g., `45k(22%)`) |
 | ✓ | Completed Todos | Number of completed todo items (e.g., `✓2`) |
 | ○ | Pending Todos | Number of pending/in-progress todo items (e.g., `○3`) |
 
@@ -173,14 +202,14 @@ It parses tool_use events from session logs and displays them grouped by project
 
 ### Waiting State Indicators
 
-These appear below project headers when a project is idle and waiting for user input.
+Projects waiting for user input are highlighted with a **red border** and the ⏹ (stop) icon.
 
-| Message | Meaning | When it appears |
-|---------|---------|-----------------|
-| ⏸ Bash承認待ち | Waiting for Bash command approval | Last tool was `Bash`, requires user confirmation |
-| ⏸ 変更承認待ち | Waiting for file change approval | Last tool was `Write` or `Edit`, requires user confirmation |
-| ⏸ Subagent待ち | Subagent task in progress | A `Task` subagent is running, waiting for completion |
-| ⏸ 入力待ち | Waiting for user input | General waiting state |
+| State | Icon | Border Color | Description |
+|-------|------|--------------|-------------|
+| Input Waiting | ⏹ | Red | Waiting for user input - requires attention |
+| Bash Waiting | ⏸ | Yellow (gray border) | Waiting for Bash command approval |
+| File Waiting | ⏸ | Yellow (gray border) | Waiting for file change approval |
+| Running | ⟳ | Green/Cyan | Currently executing |
 
 ### Todo Item Icons
 
@@ -211,14 +240,20 @@ These appear below project headers when a project is idle and waiting for user i
 | 📚 | claude-code-guide | Documentation/guide agent |
 | ⚙️ | statusline-setup | Configuration agent |
 
-### Tree Structure Symbols
+### Card Structure
 
-| Symbol | Meaning |
-|--------|---------|
-| │ | Vertical line connecting items in tree view |
-| ├─ | Horizontal connector with continuation below |
-| └─ | Horizontal connector (last item in group) |
-| └─ | Description connector under a task |
+Each project is displayed as a bordered card with:
+
+```
+┌─ ▼ ProjectName ⟳ ─────────────┐  <- Title: expand icon + name + status
+│ 🤖 🌿branch now 📊45k ✓2 ○3  │  <- Info line: source, branch, time, context, todos
+│ 📋 TODOs                      │  <- TODO section header
+│   ▶ Current task              │  <- In-progress todo
+│   ✓ Completed task            │  <- Completed todo
+│ 🤖 ⟳ Explore (3m,5t)          │  <- Agent with stats (duration, tool count)
+│    Bash Read Write            │  <- Tools used by agent
+└───────────────────────────────┘
+```
 
 ### Tool Names (color-coded)
 
