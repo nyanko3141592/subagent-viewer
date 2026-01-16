@@ -9,6 +9,11 @@ A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode AI agent activi
 ## Features
 
 - **Real-time monitoring** - Auto-refreshes every 300ms + file change detection
+- **Multi-column layout** - 2 columns at 120+ width, 3 columns at 180+ width
+- **Project summary bar** - Quick overview of recent projects (last 5 min) with status icons
+- **Agent emoji indicators** - Shows running agents (🔍 Explore, 📝 Plan, 💻 Bash, etc.)
+- **Compact mode** - Summary-only display when terminal height ≤ 5 lines
+- **Session state detection** - Shows completion, waiting for bash/input, running states
 - **Project-based grouping** - Shows recently active projects with session counts
 - **Recent sessions only** - Displays sessions from the last hour
 - **Max 20 projects** - Shows up to 20 recent projects
@@ -88,17 +93,28 @@ The viewer will automatically:
 
 ```
  🔭 aiwatch │ ● 2 active │ ⏱ 00:05:23
-┌────────────────────────────────────────────────────────┐
+ ProjectA:⟳🔍 │ ProjectB:✓ │ ProjectC:⏸B        <- Summary bar
+┌─ Projects ─────────────────────────────────────────────┐
 │ ● 🤖 SubagentViewer (now) 📊 45k/200k (22%) ✓2 ○3    │
+│   ├─ ✓ 完了                                           │
 │   ├─ 📋 TODOs                                          │
 │   │  ├─ ▶ Add new features                            │
 │   │  └─ ✓ Write tests                                 │
-│   └─ 🤖 ⟳ general (12s) (2tools)                     │
-│      └─ Add feature X                                 │
+│   └─ 🤖 ⟳ Explore (12s) (2tools)                     │
+│      └─ Search codebase                               │
 │         ├─ Bash        cargo build                    │
-│         └─ Write       src/main.rs                    │
+│         └─ Read        src/main.rs                    │
 └────────────────────────────────────────────────────────┘
  j/k ↑↓: Scroll │ g/G: Top/Bottom │ r: Refresh │ q: Quit
+```
+
+**Multi-column layout (wide terminal):**
+```
+┌─ Projects ──────────────────────────────────────────────────────────────┐
+│ ● 🤖 ProjectA         │ ● 🤖 ProjectB         │ ○ 🤖 ProjectC          │
+│   ├─ ⟳ 実行中         │   ├─ ✓ 完了           │   ├─ ⏸ 入力待ち        │
+│   └─ 🤖 ⟳ Explore     │   └─ 🤖 ✓ Plan        │   └─ ...               │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Key Bindings
@@ -182,6 +198,18 @@ These appear below project headers when a project is idle and waiting for user i
 | ⟳ | Running | Subagent is currently executing tasks |
 | ⏸ | Waiting | Subagent is waiting for user input or resources |
 | ? | Unknown | Subagent status could not be determined |
+
+### Agent Type Emoji (Summary Bar)
+
+| Emoji | Agent Type | Description |
+|-------|------------|-------------|
+| 🔍 | Explore | Codebase exploration agent |
+| 📝 | Plan | Planning/architecture agent |
+| 💻 | Bash | Command execution agent |
+| 🤖 | general-purpose | General purpose agent |
+| ✨ | code-simplifier | Code simplification agent |
+| 📚 | claude-code-guide | Documentation/guide agent |
+| ⚙️ | statusline-setup | Configuration agent |
 
 ### Tree Structure Symbols
 

@@ -104,6 +104,16 @@ struct Session {
     context_tokens: u64,
     git_branch: Option<String>,
     source: ProjectSource,  // ClaudeCode or OpenCode
+    state: SessionState,    // Completed, AwaitingBash, AwaitingInput, etc.
+}
+
+enum SessionState {
+    Completed,           // Session finished normally
+    AwaitingBash,        // Waiting for bash command approval
+    AwaitingFileChange,  // Waiting for file change approval
+    AwaitingInput,       // Waiting for user input
+    Running,             // Currently executing
+    Unknown,             // State could not be determined
 }
 ```
 
@@ -198,14 +208,20 @@ watcher.watch(&opencode_storage_dir, RecursiveMode::Recursive)?;
 
 #### Layout Structure
 
+**Normal Mode:**
 ```
 ┌─────────────────────────────────────┐
 │  Header (1 line)                    │
 ├─────────────────────────────────────┤
+│  Summary Bar (1-3 lines)            │
+│  - Recent projects (last 5 min)     │
+│  - Status + running agent emojis    │
+├─────────────────────────────────────┤
 │                                     │
 │  Tree View (variable height)        │
+│  - Multi-column (1-3 cols by width) │
 │  - Project headers                  │
-│  - Waiting indicators               │
+│  - Session state indicators         │
 │  - TODO lists                       │
 │  - Tool usage (grouped by subagent) │
 │                                     │
@@ -213,6 +229,23 @@ watcher.watch(&opencode_storage_dir, RecursiveMode::Recursive)?;
 │  Footer (1 line) - Key bindings     │
 └─────────────────────────────────────┘
 ```
+
+**Compact Mode (height ≤ 5):**
+```
+┌─────────────────────────────────────┐
+│  Summary Bar only                   │
+│  ProjectA:⟳🔍 │ ProjectB:✓ │ ...   │
+└─────────────────────────────────────┘
+```
+
+#### Multi-Column Layout
+
+Width-based column count:
+- `< 120`: 1 column
+- `120-179`: 2 columns
+- `≥ 180`: 3 columns
+
+Projects are distributed evenly across columns.
 
 #### Tree View Rendering
 
