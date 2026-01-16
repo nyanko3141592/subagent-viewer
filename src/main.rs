@@ -202,6 +202,7 @@ struct App {
     // UI state
     scroll_offset: usize,
     expanded_projects: HashSet<String>,
+    selected_project_index: usize,
     // Alert state
     previous_active_states: HashMap<String, bool>,
     alert_projects: Vec<String>, // Projects that just became waiting
@@ -223,6 +224,7 @@ impl App {
             auto_refresh_interval: Duration::from_millis(AUTO_REFRESH_MS),
             scroll_offset: 0,
             expanded_projects: HashSet::new(),
+            selected_project_index: 0,
             previous_active_states: HashMap::new(),
             alert_projects: Vec::new(),
         })
@@ -261,6 +263,9 @@ impl App {
 
             self.previous_active_states.insert(name, is_active);
         }
+
+        // Ensure selected index is valid after refresh
+        self.ensure_selected_visible();
 
         Ok(())
     }
@@ -922,6 +927,32 @@ impl App {
     fn is_project_expanded(&self, project_name: &str) -> bool {
         self.expanded_projects.contains(project_name)
     }
+
+    fn select_next_project(&mut self) {
+        if !self.projects.is_empty() {
+            self.selected_project_index = (self.selected_project_index + 1).min(self.projects.len() - 1);
+        }
+    }
+
+    fn select_prev_project(&mut self) {
+        self.selected_project_index = self.selected_project_index.saturating_sub(1);
+    }
+
+    fn toggle_selected_project_expansion(&mut self) {
+        if let Some(project) = self.projects.get(self.selected_project_index) {
+            let name = project.name.clone();
+            self.toggle_project_expansion(&name);
+        }
+    }
+
+    fn ensure_selected_visible(&mut self) {
+        // Clamp selected index to valid range after project list changes
+        if !self.projects.is_empty() {
+            self.selected_project_index = self.selected_project_index.min(self.projects.len() - 1);
+        } else {
+            self.selected_project_index = 0;
+        }
+    }
 }
 
 /// Format seconds as relative time (now, 5s, 3m, 2h)
@@ -1272,14 +1303,16 @@ fn calculate_project_card_height(project: &Project, app: &App) -> u16 {
 }
 
 /// Render a project as a bordered card
-fn render_project_card(f: &mut Frame, project: &Project, app: &App, area: Rect) {
+fn render_project_card(f: &mut Frame, project: &Project, app: &App, area: Rect, is_selected: bool) {
     let session_state = project.session_state();
     let is_active = project.is_active();
     let (status_icon, status_color) = get_status_icon(session_state, is_active);
     let is_alert = app.is_alert(&project.name);
 
-    // Determine border color
-    let border_color = if is_alert || matches!(session_state, SessionState::AwaitingInput) && !is_active {
+    // Determine border color (selection takes priority for visibility)
+    let border_color = if is_selected {
+        Color::Cyan
+    } else if is_alert || matches!(session_state, SessionState::AwaitingInput) && !is_active {
         Color::Red
     } else if is_active {
         Color::Green
@@ -1289,7 +1322,8 @@ fn render_project_card(f: &mut Frame, project: &Project, app: &App, area: Rect) 
 
     // Build title with project name and status
     let expand_icon = if app.is_project_expanded(&project.name) { "▼" } else { "▶" };
-    let title = format!(" {} {} {} ", expand_icon, project.name, status_icon);
+    let selection_marker = if is_selected { ">" } else { " " };
+    let title = format!("{}{} {} {} ", selection_marker, expand_icon, project.name, status_icon);
 
     let block = Block::default()
         .title(Span::styled(title, Style::default().fg(status_color).bold()))
@@ -1498,7 +1532,7 @@ fn render_single_column(f: &mut Frame, app: &App, inner: Rect) {
     let mut y_offset = 0u16;
     let scroll_offset = app.scroll_offset as u16;
 
-    for project in app.projects.iter() {
+    for (index, project) in app.projects.iter().enumerate() {
         // Calculate card height
         let card_height = calculate_project_card_height(project, app);
 
@@ -1522,7 +1556,8 @@ fn render_single_column(f: &mut Frame, app: &App, inner: Rect) {
             height: card_height.min(inner.height - visible_y),
         };
 
-        render_project_card(f, project, app, card_area);
+        let is_selected = index == app.selected_project_index;
+        render_project_card(f, project, app, card_area, is_selected);
         y_offset += card_height;
     }
 }
@@ -1552,7 +1587,8 @@ fn render_multi_column(f: &mut Frame, app: &App, inner: Rect, cols: usize) {
         let col_projects = &app.projects[start_idx..end_idx];
         let mut y_offset = 0u16;
 
-        for project in col_projects {
+        for (local_idx, project) in col_projects.iter().enumerate() {
+            let global_idx = start_idx + local_idx;
             let card_height = calculate_project_card_height(project, app);
 
             if y_offset + card_height > col_area.height {
@@ -1566,7 +1602,8 @@ fn render_multi_column(f: &mut Frame, app: &App, inner: Rect, cols: usize) {
                 height: card_height,
             };
 
-            render_project_card(f, project, app, card_area);
+            let is_selected = global_idx == app.selected_project_index;
+            render_project_card(f, project, app, card_area, is_selected);
             y_offset += card_height;
         }
     }
@@ -1642,10 +1679,12 @@ fn group_tools_by_task<'a>(tools: &[&'a ToolUse]) -> Vec<(Option<&'a ToolUse>, V
 
 fn render_footer(f: &mut Frame, area: Rect) {
     let help_spans = vec![
-        Span::styled(" e", Style::default().fg(Color::Yellow)),
-        Span::styled(" Fold/Unfold  ", Style::default().fg(Color::DarkGray)),
-        Span::styled("↑↓jk", Style::default().fg(Color::Yellow)),
-        Span::styled(" Scroll  ", Style::default().fg(Color::DarkGray)),
+        Span::styled(" ↑↓jk", Style::default().fg(Color::Yellow)),
+        Span::styled(" Select  ", Style::default().fg(Color::DarkGray)),
+        Span::styled("Enter/Space", Style::default().fg(Color::Yellow)),
+        Span::styled(" Toggle  ", Style::default().fg(Color::DarkGray)),
+        Span::styled("e", Style::default().fg(Color::Yellow)),
+        Span::styled(" All  ", Style::default().fg(Color::DarkGray)),
         Span::styled("q", Style::default().fg(Color::Yellow)),
         Span::styled(" Quit", Style::default().fg(Color::DarkGray)),
     ];
@@ -1701,12 +1740,31 @@ fn main() -> Result<()> {
                     match key.code {
                         KeyCode::Char('q') => break,
                         KeyCode::Char('r') => app.refresh()?,
-                        KeyCode::Char('j') | KeyCode::Down => app.scroll_down(1, 500, 20),
-                        KeyCode::Char('k') | KeyCode::Up => app.scroll_up(1),
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            app.select_next_project();
+                            // Also scroll down if needed
+                            app.scroll_down(1, 500, 20);
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            app.select_prev_project();
+                            // Also scroll up if needed
+                            app.scroll_up(1);
+                        }
                         KeyCode::Char('d') => app.scroll_down(10, 500, 20),
                         KeyCode::Char('u') => app.scroll_up(10),
-                        KeyCode::Char('g') => app.scroll_offset = 0,
-                        KeyCode::Char('G') => app.scroll_down(500, 500, 20),
+                        KeyCode::Char('g') => {
+                            app.scroll_offset = 0;
+                            app.selected_project_index = 0;
+                        }
+                        KeyCode::Char('G') => {
+                            app.scroll_down(500, 500, 20);
+                            if !app.projects.is_empty() {
+                                app.selected_project_index = app.projects.len() - 1;
+                            }
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => {
+                            app.toggle_selected_project_expansion();
+                        }
                         KeyCode::Char('e') => {
                             // Toggle expand all
                             let project_names: Vec<String> =
