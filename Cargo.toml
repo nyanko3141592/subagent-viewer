@@ -1,6 +1,6 @@
 [package]
 name = "aiwatch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["naoking158"]
 description = "A TUI tool for monitoring Claude Code and OpenCode AI agent activity in real-time"
