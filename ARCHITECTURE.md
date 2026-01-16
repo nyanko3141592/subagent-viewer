@@ -1,10 +1,10 @@
 # Architecture
 
-This document describes the architecture and design of Subagent Viewer.
+This document describes the architecture and design of aiwatch.
 
 ## Overview
 
-Subagent Viewer is a terminal UI application written in Rust that monitors Claude Code and OpenCode activity. It displays real-time information about projects, sessions, tools used, and todo progress in a tree-view format.
+aiwatch is a terminal UI application written in Rust that monitors Claude Code and OpenCode activity. It displays real-time information about projects, sessions, tools used, and todo progress in a tree-view format.
 
 ## High-Level Architecture
 

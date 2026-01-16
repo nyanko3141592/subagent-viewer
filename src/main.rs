@@ -1,6 +1,8 @@
 use anyhow::Result;
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseEventKind},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -16,7 +18,7 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::BufRead,
     path::PathBuf,
@@ -43,12 +45,15 @@ impl Project {
     fn todo_stats(&self) -> (usize, usize) {
         let mut completed = 0;
         let mut pending = 0;
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for session in &self.sessions {
             for todo in &session.todos {
-                if todo.status == "completed" {
-                    completed += 1;
-                } else {
-                    pending += 1;
+                if seen.insert(&todo.content) {
+                    if todo.status == "completed" {
+                        completed += 1;
+                    } else {
+                        pending += 1;
+                    }
                 }
             }
         }
@@ -60,14 +65,15 @@ impl Project {
     }
 
     fn last_activity_time(&self) -> Option<SystemTime> {
-        self.sessions.iter()
-            .map(|s| s.last_activity)
-            .max()
+        self.sessions.iter().map(|s| s.last_activity).max()
     }
 
     fn seconds_since_activity(&self) -> Option<u64> {
         self.last_activity_time().and_then(|t| {
-            SystemTime::now().duration_since(t).ok().map(|d| d.as_secs())
+            SystemTime::now()
+                .duration_since(t)
+                .ok()
+                .map(|d| d.as_secs())
         })
     }
 
@@ -82,7 +88,8 @@ impl Project {
     }
 
     fn context_used(&self) -> u64 {
-        self.sessions.iter()
+        self.sessions
+            .iter()
             .map(|s| s.context_tokens)
             .max()
             .unwrap_or(0)
@@ -130,7 +137,7 @@ struct ToolUse {
     description: Option<String>,
     // Subagent-specific fields
     subagent_type: Option<String>,
-    subagent_status: Option<String>,     // "running", "completed", "waiting"
+    subagent_status: Option<String>, // "running", "completed", "waiting"
     subagent_duration_ms: Option<u64>,
     subagent_tool_count: Option<u64>,
 }
@@ -164,6 +171,7 @@ struct App {
     start_time: Instant,
     // UI state
     scroll_offset: usize,
+    expanded_projects: HashSet<String>,
     // Alert state
     previous_active_states: HashMap<String, bool>,
     alert_projects: Vec<String>, // Projects that just became waiting
@@ -171,8 +179,8 @@ struct App {
 
 impl App {
     fn new() -> Result<Self> {
-        let home = dirs::home_dir()
-            .ok_or_else(|| anyhow::anyhow!("Could not find home directory"))?;
+        let home =
+            dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Could not find home directory"))?;
 
         let claude_dir = home.join(".claude");
         let opencode_dir = home.join(".local/share/opencode");
@@ -185,6 +193,7 @@ impl App {
             auto_refresh_interval: Duration::from_millis(300),
             start_time: Instant::now(),
             scroll_offset: 0,
+            expanded_projects: HashSet::new(),
             previous_active_states: HashMap::new(),
             alert_projects: Vec::new(),
         })
@@ -206,7 +215,11 @@ impl App {
         // Detect state changes for alerts
         self.alert_projects.clear();
         for project in &self.projects {
-            let was_active = self.previous_active_states.get(&project.name).copied().unwrap_or(false);
+            let was_active = self
+                .previous_active_states
+                .get(&project.name)
+                .copied()
+                .unwrap_or(false);
             let is_active = project.is_active();
             let name = project.name.clone();
 
@@ -257,7 +270,11 @@ impl App {
                 };
 
                 let project_path = dir_name.replace("-", "/");
-                let project_name = project_path.split('/').next_back().unwrap_or(&dir_name).to_string();
+                let project_name = project_path
+                    .split('/')
+                    .next_back()
+                    .unwrap_or(&dir_name)
+                    .to_string();
 
                 let sessions = self.load_claude_sessions(&path)?;
 
@@ -295,11 +312,14 @@ impl App {
 
         // Sort sessions within each project by last_activity
         for project in projects_map.values_mut() {
-            project.sessions.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+            project
+                .sessions
+                .sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
         }
 
         let mut projects: Vec<Project> = projects_map.into_values().collect();
         // Sort by activity: recently active (within 60s) first, then by recency
+        // When both active or both inactive, use name as primary tiebreaker for stable ordering
         projects.sort_by(|a, b| {
             let a_secs = a.seconds_since_activity().unwrap_or(u64::MAX);
             let b_secs = b.seconds_since_activity().unwrap_or(u64::MAX);
@@ -309,12 +329,20 @@ impl App {
             match (a_active, b_active) {
                 (true, false) => std::cmp::Ordering::Less,
                 (false, true) => std::cmp::Ordering::Greater,
-                _ => a_secs.cmp(&b_secs),
+                (true, true) => a.name.cmp(&b.name), // Both active: stable alphabetical order
+                (false, false) => match a_secs.cmp(&b_secs) {
+                    std::cmp::Ordering::Equal => a.name.cmp(&b.name),
+                    other => other,
+                },
             }
         });
 
         projects.truncate(20);
         self.projects = projects;
+
+        for project in &self.projects {
+            self.expanded_projects.insert(project.name.clone());
+        }
 
         Ok(())
     }
@@ -336,7 +364,8 @@ impl App {
                     continue;
                 }
 
-                let (tools, todos, context_tokens, git_branch) = self.parse_claude_session_log(&path)?;
+                let (tools, todos, context_tokens, git_branch) =
+                    self.parse_claude_session_log(&path)?;
                 let is_active = modified > (now - Duration::from_secs(30));
 
                 sessions.push(Session {
@@ -355,7 +384,10 @@ impl App {
         Ok(sessions)
     }
 
-    fn parse_claude_session_log(&self, path: &PathBuf) -> Result<(Vec<ToolUse>, Vec<TodoItem>, u64, Option<String>)> {
+    fn parse_claude_session_log(
+        &self,
+        path: &PathBuf,
+    ) -> Result<(Vec<ToolUse>, Vec<TodoItem>, u64, Option<String>)> {
         let file = fs::File::open(path)?;
         let reader = std::io::BufReader::new(file);
 
@@ -380,10 +412,12 @@ impl App {
                 if let Some(message) = json.get("message") {
                     // Parse usage/context tokens
                     if let Some(usage) = message.get("usage") {
-                        let input = usage.get("input_tokens")
+                        let input = usage
+                            .get("input_tokens")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
-                        let cache_read = usage.get("cache_read_input_tokens")
+                        let cache_read = usage
+                            .get("cache_read_input_tokens")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0);
                         let total = input + cache_read;
@@ -396,12 +430,14 @@ impl App {
                         if let Some(arr) = content.as_array() {
                             for item in arr {
                                 if item.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
-                                    let tool_name = item.get("name")
+                                    let tool_name = item
+                                        .get("name")
                                         .and_then(|n| n.as_str())
                                         .unwrap_or("Unknown")
                                         .to_string();
 
-                                    let description = item.get("input")
+                                    let description = item
+                                        .get("input")
                                         .and_then(|i| i.get("description"))
                                         .and_then(|d| d.as_str())
                                         .or_else(|| {
@@ -417,18 +453,24 @@ impl App {
                                         .map(|s| s.to_string());
 
                                     // Extract subagent-specific info for Task tools
-                                    let (subagent_type, subagent_status, subagent_duration_ms, subagent_tool_count) =
-                                        if tool_name == "Task" {
-                                            let agent_type = item.get("input")
-                                                .and_then(|i| i.get("subagent_type"))
-                                                .and_then(|t| t.as_str())
-                                                .map(|s| s.to_string());
-                                            (agent_type, Some("running".to_string()), None, None)
-                                        } else {
-                                            (None, None, None, None)
-                                        };
+                                    let (
+                                        subagent_type,
+                                        subagent_status,
+                                        subagent_duration_ms,
+                                        subagent_tool_count,
+                                    ) = if tool_name == "Task" {
+                                        let agent_type = item
+                                            .get("input")
+                                            .and_then(|i| i.get("subagent_type"))
+                                            .and_then(|t| t.as_str())
+                                            .map(|s| s.to_string());
+                                        (agent_type, Some("running".to_string()), None, None)
+                                    } else {
+                                        (None, None, None, None)
+                                    };
 
-                                    let tool_id = item.get("id")
+                                    let tool_id = item
+                                        .get("id")
                                         .and_then(|i| i.as_str())
                                         .map(|s| s.to_string());
 
@@ -458,20 +500,30 @@ impl App {
                         if let Some(content) = message.get("content") {
                             if let Some(arr) = content.as_array() {
                                 for item in arr {
-                                    if item.get("type").and_then(|t| t.as_str()) == Some("tool_result") {
-                                        if let Some(tool_use_id) = item.get("tool_use_id").and_then(|t| t.as_str()) {
+                                    if item.get("type").and_then(|t| t.as_str())
+                                        == Some("tool_result")
+                                    {
+                                        if let Some(tool_use_id) =
+                                            item.get("tool_use_id").and_then(|t| t.as_str())
+                                        {
                                             if let Some(&idx) = pending_tools.get(tool_use_id) {
                                                 if idx < tools.len() {
                                                     // Update subagent info from result
-                                                    let status = tool_result.get("status")
+                                                    let status = tool_result
+                                                        .get("status")
                                                         .and_then(|s| s.as_str())
                                                         .map(|s| s.to_string());
-                                                    let duration = tool_result.get("totalDurationMs")
+                                                    let duration = tool_result
+                                                        .get("totalDurationMs")
                                                         .and_then(|d| d.as_u64());
-                                                    let tool_count = tool_result.get("totalToolUseCount")
+                                                    let tool_count = tool_result
+                                                        .get("totalToolUseCount")
                                                         .and_then(|c| c.as_u64());
 
-                                                    if status.is_some() || duration.is_some() || tool_count.is_some() {
+                                                    if status.is_some()
+                                                        || duration.is_some()
+                                                        || tool_count.is_some()
+                                                    {
                                                         tools[idx].subagent_status = status;
                                                         tools[idx].subagent_duration_ms = duration;
                                                         tools[idx].subagent_tool_count = tool_count;
@@ -489,7 +541,8 @@ impl App {
         }
 
         if let Some(session_id) = path.file_stem().and_then(|n| n.to_str()) {
-            let todos_path = self.claude_dir
+            let todos_path = self
+                .claude_dir
                 .join("todos")
                 .join(format!("{}-agent-{}.json", session_id, session_id));
 
@@ -666,7 +719,11 @@ impl App {
         Ok(map)
     }
 
-    fn load_opencode_messages(&self, message_dir: &PathBuf, session_id: &str) -> Result<(Vec<ToolUse>, u64)> {
+    fn load_opencode_messages(
+        &self,
+        message_dir: &PathBuf,
+        session_id: &str,
+    ) -> Result<(Vec<ToolUse>, u64)> {
         let mut tools = Vec::new();
         let mut max_tokens: u64 = 0;
 
@@ -690,7 +747,8 @@ impl App {
                         if let Some(tokens) = json.get("tokens") {
                             let input = tokens.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
                             let output = tokens.get("output").and_then(|v| v.as_u64()).unwrap_or(0);
-                            let cache_read = tokens.get("cache")
+                            let cache_read = tokens
+                                .get("cache")
                                 .and_then(|c| c.get("read"))
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0);
@@ -701,11 +759,13 @@ impl App {
                         }
 
                         // Get agent/mode as tool info
-                        let agent = json.get("agent")
+                        let agent = json
+                            .get("agent")
                             .and_then(|a| a.as_str())
                             .unwrap_or("unknown");
 
-                        let model_id = json.get("modelID")
+                        let model_id = json
+                            .get("modelID")
                             .and_then(|m| m.as_str())
                             .map(|s| s.to_string());
 
@@ -739,7 +799,8 @@ impl App {
 
         if let Ok(content) = fs::read_to_string(&todo_path) {
             if let Ok(todos) = serde_json::from_str::<Vec<Value>>(&content) {
-                let items: Vec<TodoItem> = todos.iter()
+                let items: Vec<TodoItem> = todos
+                    .iter()
                     .filter_map(|t| {
                         let content = t.get("content")?.as_str()?.to_string();
                         let status = t.get("status")?.as_str()?.to_string();
@@ -762,12 +823,16 @@ impl App {
     }
 
     fn stats(&self) -> (usize, usize, usize) {
-        let active_sessions = self.projects.iter()
+        let active_sessions = self
+            .projects
+            .iter()
             .flat_map(|p| &p.sessions)
             .filter(|s| s.is_active)
             .count();
 
-        let total_tools: usize = self.projects.iter()
+        let total_tools: usize = self
+            .projects
+            .iter()
             .flat_map(|p| &p.sessions)
             .map(|s| s.tools_used.len())
             .sum();
@@ -780,12 +845,29 @@ impl App {
     fn is_alert(&self, project_name: &str) -> bool {
         self.alert_projects.contains(&project_name.to_string())
     }
+
+    fn toggle_project_expansion(&mut self, project_name: &str) {
+        if self.expanded_projects.contains(project_name) {
+            self.expanded_projects.remove(project_name);
+        } else {
+            self.expanded_projects.insert(project_name.to_string());
+        }
+    }
+
+    fn is_project_expanded(&self, project_name: &str) -> bool {
+        self.expanded_projects.contains(project_name)
+    }
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() > max_chars {
-        format!("{}...", chars[..max_chars.saturating_sub(3)].iter().collect::<String>())
+        format!(
+            "{}...",
+            chars[..max_chars.saturating_sub(3)]
+                .iter()
+                .collect::<String>()
+        )
     } else {
         s.to_string()
     }
@@ -795,9 +877,9 @@ fn ui(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),   // Header
-            Constraint::Min(10),     // Tree view
-            Constraint::Length(1),   // Footer
+            Constraint::Length(1), // Header
+            Constraint::Min(10),   // Tree view
+            Constraint::Length(1), // Footer
         ])
         .split(f.area());
 
@@ -810,14 +892,24 @@ fn render_header_minimal(f: &mut Frame, app: &App, area: Rect) {
     let (_, _, active_projects) = app.stats();
 
     let header = Line::from(vec![
-        Span::styled(" 🔭 Subagent Viewer ", Style::default().fg(Color::Cyan).bold()),
+        Span::styled(
+            " 🔭 aiwatch ",
+            Style::default().fg(Color::Cyan).bold(),
+        ),
         Span::styled("│", Style::default().fg(Color::DarkGray)),
         Span::styled(
             format!(" ● {} active ", active_projects),
-            if active_projects > 0 { Style::default().fg(Color::Green) } else { Style::default().fg(Color::DarkGray) }
+            if active_projects > 0 {
+                Style::default().fg(Color::Green)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
         ),
         Span::styled("│", Style::default().fg(Color::DarkGray)),
-        Span::styled(format!(" ⏱ {} ", app.uptime()), Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" ⏱ {} ", app.uptime()),
+            Style::default().fg(Color::DarkGray),
+        ),
     ]);
 
     f.render_widget(Paragraph::new(header), area);
@@ -837,12 +929,12 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
             Line::from(""),
             Line::from(Span::styled(
                 "No sessions (within 1 hour)",
-                Style::default().fg(Color::DarkGray).italic()
+                Style::default().fg(Color::DarkGray).italic(),
             )),
             Line::from(""),
             Line::from(Span::styled(
                 "Start Claude Code in another terminal",
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(Color::DarkGray),
             )),
         ])
         .alignment(Alignment::Center);
@@ -863,7 +955,8 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
         };
 
         // Check for waiting state
-        let is_waiting = !project.is_active() && project.seconds_since_activity().map_or(false, |s| s > 30);
+        let is_waiting =
+            !project.is_active() && project.seconds_since_activity().map_or(false, |s| s > 30);
         let is_alert = app.is_alert(&project.name);
 
         // Context and todo info
@@ -883,17 +976,33 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(format!("{} ", status), Style::default().fg(status_color)),
             Span::styled(format!("{} ", source_icons), Style::default()),
             Span::styled(
+                if app.is_project_expanded(&project.name) {
+                    "[-] "
+                } else {
+                    "[+] "
+                },
+                Style::default().fg(Color::Yellow),
+            ),
+            Span::styled(
                 &project.name,
-                Style::default().fg(if is_alert { Color::Red } else { Color::Cyan }).bold()
+                Style::default()
+                    .fg(if is_alert { Color::Red } else { Color::Cyan })
+                    .bold(),
             ),
         ];
 
         // Add git branch if present
         if let Some(branch) = project.git_branch() {
-            header_spans.push(Span::styled(format!(" 🌿 {}", branch), Style::default().fg(Color::Green)));
+            header_spans.push(Span::styled(
+                format!(" 🌿 {}", branch),
+                Style::default().fg(Color::Green),
+            ));
         }
 
-        header_spans.push(Span::styled(format!(" ({})", project.time_ago()), Style::default().fg(Color::DarkGray)));
+        header_spans.push(Span::styled(
+            format!(" ({})", project.time_ago()),
+            Style::default().fg(Color::DarkGray),
+        ));
 
         // Add context info
         if !context_str.is_empty() {
@@ -904,12 +1013,18 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 Color::DarkGray
             };
-            header_spans.push(Span::styled(format!(" 📊 {}", context_str), Style::default().fg(ctx_color)));
+            header_spans.push(Span::styled(
+                format!(" 📊 {}", context_str),
+                Style::default().fg(ctx_color),
+            ));
         }
 
         // Add todo stats
         if completed > 0 || pending > 0 {
-            header_spans.push(Span::styled(format!(" ✓{} ○{}", completed, pending), Style::default().fg(Color::DarkGray)));
+            header_spans.push(Span::styled(
+                format!(" ✓{} ○{}", completed, pending),
+                Style::default().fg(Color::DarkGray),
+            ));
         }
 
         lines.push(Line::from(header_spans));
@@ -917,211 +1032,253 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
         // Tree prefix for items under project
         let tree_prefix = if is_last_project { "   " } else { "│  " };
 
-        // Waiting indicator if applicable
-        if is_waiting {
-            let wait_msg = match project.last_tool() {
-                Some(t) if t.tool_name == "Bash" => "⏸ Bash承認待ち",
-                Some(t) if t.tool_name == "Write" || t.tool_name == "Edit" => "⏸ 変更承認待ち",
-                Some(t) if t.tool_name == "Task" => "⏸ Subagent待ち",
-                _ => "⏸ 入力待ち",
-            };
-            lines.push(Line::from(vec![
-                Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
-                Span::styled("├─ ", Style::default().fg(Color::DarkGray)),
-                Span::styled(wait_msg, Style::default().fg(Color::Yellow).bold()),
-            ]));
-        }
-
-        // Collect all TODOs from sessions
-        let mut all_todos: Vec<&TodoItem> = Vec::new();
-        for session in &project.sessions {
-            for todo in &session.todos {
-                all_todos.push(todo);
-            }
-        }
-
-        // Display TODOs if any exist
-        if !all_todos.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
-                Span::styled("├─ ", Style::default().fg(Color::DarkGray)),
-                Span::styled("📋 TODOs", Style::default().fg(Color::Cyan).bold()),
-            ]));
-
-            let todo_prefix = if is_last_project { "   " } else { "│  " };
-            for (todo_idx, todo) in all_todos.iter().enumerate() {
-                let is_last_todo = todo_idx == all_todos.len() - 1;
-                let todo_connector = if is_last_todo { "└─" } else { "├─" };
-
-                let (icon, color) = match todo.status.as_str() {
-                    "completed" => ("✓", Color::Green),
-                    "in_progress" => ("▶", Color::Yellow),
-                    _ => ("○", Color::DarkGray),
+        if app.is_project_expanded(&project.name) {
+            // Waiting indicator if applicable
+            if is_waiting {
+                let wait_msg = match project.last_tool() {
+                    Some(t) if t.tool_name == "Bash" => "⏸ Bash承認待ち",
+                    Some(t) if t.tool_name == "Write" || t.tool_name == "Edit" => "⏸ 変更承認待ち",
+                    Some(t) if t.tool_name == "Task" => "⏸ Subagent待ち",
+                    _ => "⏸ 入力待ち",
                 };
-
-                // Use activeForm for in_progress, otherwise content
-                let text = if todo.status == "in_progress" {
-                    todo.active_form.as_ref().unwrap_or(&todo.content)
-                } else {
-                    &todo.content
-                };
-
                 lines.push(Line::from(vec![
-                    Span::styled(todo_prefix, Style::default().fg(Color::DarkGray)),
-                    Span::styled("│  ", Style::default().fg(Color::DarkGray)),
-                    Span::styled(todo_connector, Style::default().fg(Color::DarkGray)),
-                    Span::styled(format!(" {} ", icon), Style::default().fg(color)),
-                    Span::styled(
-                        truncate_str(text, inner.width.saturating_sub(15) as usize),
-                        if todo.status == "in_progress" {
-                            Style::default().fg(Color::White).bold()
-                        } else if todo.status == "completed" {
-                            Style::default().fg(Color::DarkGray)
-                        } else {
-                            Style::default().fg(Color::Gray)
-                        }
-                    ),
+                    Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
+                    Span::styled("├─ ", Style::default().fg(Color::DarkGray)),
+                    Span::styled(wait_msg, Style::default().fg(Color::Yellow).bold()),
                 ]));
             }
-        }
 
-        // Collect tools and group by subagent
-        let mut all_tools: Vec<&ToolUse> = Vec::new();
-        for session in &project.sessions {
-            for tool in session.tools_used.iter().rev() {
-                all_tools.push(tool);
+            // Collect all TODOs from sessions (deduplicate by content)
+            let mut all_todos: Vec<&TodoItem> = Vec::new();
+            let mut seen_contents: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for session in &project.sessions {
+                for todo in &session.todos {
+                    if seen_contents.insert(&todo.content) {
+                        all_todos.push(todo);
+                    }
+                }
+            }
+
+            // Display TODOs if any exist
+            if !all_todos.is_empty() {
+                lines.push(Line::from(vec![
+                    Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
+                    Span::styled("├─ ", Style::default().fg(Color::DarkGray)),
+                    Span::styled("📋 TODOs", Style::default().fg(Color::Cyan).bold()),
+                ]));
+
+                let todo_prefix = if is_last_project { "   " } else { "│  " };
+                for (todo_idx, todo) in all_todos.iter().enumerate() {
+                    let is_last_todo = todo_idx == all_todos.len() - 1;
+                    let todo_connector = if is_last_todo { "└─" } else { "├─" };
+
+                    let (icon, color) = match todo.status.as_str() {
+                        "completed" => ("✓", Color::Green),
+                        "in_progress" => ("▶", Color::Yellow),
+                        _ => ("○", Color::DarkGray),
+                    };
+
+                    // Use activeForm for in_progress, otherwise content
+                    let text = if todo.status == "in_progress" {
+                        todo.active_form.as_ref().unwrap_or(&todo.content)
+                    } else {
+                        &todo.content
+                    };
+
+                    lines.push(Line::from(vec![
+                        Span::styled(todo_prefix, Style::default().fg(Color::DarkGray)),
+                        Span::styled("│  ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(todo_connector, Style::default().fg(Color::DarkGray)),
+                        Span::styled(format!(" {} ", icon), Style::default().fg(color)),
+                        Span::styled(
+                            truncate_str(text, inner.width.saturating_sub(15) as usize),
+                            if todo.status == "in_progress" {
+                                Style::default().fg(Color::White).bold()
+                            } else if todo.status == "completed" {
+                                Style::default().fg(Color::DarkGray)
+                            } else {
+                                Style::default().fg(Color::Gray)
+                            },
+                        ),
+                    ]));
+                }
+            }
+
+            // Collect tools and group by subagent (deduplicate by name+description)
+            let mut all_tools: Vec<&ToolUse> = Vec::new();
+            let mut seen_tools: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+            for session in &project.sessions {
+                for tool in session.tools_used.iter().rev() {
+                    let key = (
+                        tool.tool_name.clone(),
+                        tool.description.clone().unwrap_or_default(),
+                    );
+                    if seen_tools.insert(key) {
+                        all_tools.push(tool);
+                        if all_tools.len() >= 15 {
+                            break;
+                        }
+                    }
+                }
                 if all_tools.len() >= 15 {
                     break;
                 }
             }
-            if all_tools.len() >= 15 {
-                break;
-            }
-        }
 
-        // Group tools: find Task calls and their following tools
-        let mut tool_groups: Vec<(Option<&ToolUse>, Vec<&ToolUse>)> = Vec::new();
-        let mut current_group: Vec<&ToolUse> = Vec::new();
-        let mut current_task: Option<&ToolUse> = None;
+            // Group tools: find Task calls and their following tools
+            let mut tool_groups: Vec<(Option<&ToolUse>, Vec<&ToolUse>)> = Vec::new();
+            let mut current_group: Vec<&ToolUse> = Vec::new();
+            let mut current_task: Option<&ToolUse> = None;
 
-        for tool in &all_tools {
-            if tool.tool_name == "Task" {
-                if !current_group.is_empty() || current_task.is_some() {
-                    tool_groups.push((current_task, current_group));
-                    current_group = Vec::new();
-                }
-                current_task = Some(*tool);
-            } else {
-                current_group.push(*tool);
-            }
-        }
-        if !current_group.is_empty() || current_task.is_some() {
-            tool_groups.push((current_task, current_group));
-        }
-
-        // Render tool groups
-        for (group_idx, (task, tools)) in tool_groups.iter().enumerate() {
-            let is_last_group = group_idx == tool_groups.len() - 1;
-            let group_connector = if is_last_group { "└─" } else { "├─" };
-
-            if let Some(task_tool) = task {
-                // Build agent type label
-                let agent_type = task_tool.subagent_type.as_ref()
-                    .map(|t| t.as_str())
-                    .unwrap_or("Agent");
-
-                // Build status indicator
-                let (status_icon, status_color) = match task_tool.subagent_status.as_deref() {
-                    Some("completed") => ("✓", Color::Green),
-                    Some("running") => ("⟳", Color::Yellow),
-                    Some("waiting") => ("⏸", Color::Yellow),
-                    _ => ("?", Color::DarkGray),
-                };
-
-                // Build stats string
-                let mut stats = Vec::new();
-                if let Some(duration) = task_tool.subagent_duration_ms {
-                    let secs = duration / 1000;
-                    if secs >= 60 {
-                        stats.push(format!("{}m{}s", secs / 60, secs % 60));
-                    } else {
-                        stats.push(format!("{}s", secs));
+            for tool in &all_tools {
+                if tool.tool_name == "Task" {
+                    if !current_group.is_empty() || current_task.is_some() {
+                        tool_groups.push((current_task, current_group));
+                        current_group = Vec::new();
                     }
+                    current_task = Some(*tool);
+                } else {
+                    current_group.push(*tool);
                 }
-                if let Some(count) = task_tool.subagent_tool_count {
-                    stats.push(format!("{}tools", count));
-                }
-                let stats_str = if stats.is_empty() { String::new() } else { format!(" ({})", stats.join(", ")) };
+            }
+            if !current_group.is_empty() || current_task.is_some() {
+                tool_groups.push((current_task, current_group));
+            }
 
-                let desc = task_tool.description.as_ref()
-                    .map(|d| truncate_str(d, inner.width.saturating_sub(30) as usize))
-                    .unwrap_or_default();
+            // Render tool groups
+            for (group_idx, (task, tools)) in tool_groups.iter().enumerate() {
+                let is_last_group = group_idx == tool_groups.len() - 1;
+                let group_connector = if is_last_group { "└─" } else { "├─" };
 
-                lines.push(Line::from(vec![
-                    Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
-                    Span::styled(group_connector, Style::default().fg(Color::DarkGray)),
-                    Span::styled(" 🤖 ", Style::default()),
-                    Span::styled(format!("{}", status_icon), Style::default().fg(status_color)),
-                    Span::styled(format!(" {}", agent_type), Style::default().fg(Color::Magenta).bold()),
-                    Span::styled(stats_str, Style::default().fg(Color::DarkGray)),
-                ]));
+                if let Some(task_tool) = task {
+                    // Build agent type label
+                    let agent_type = task_tool
+                        .subagent_type
+                        .as_ref()
+                        .map(|t| t.as_str())
+                        .unwrap_or("Agent");
 
-                // Show description on next line if exists
-                if !desc.is_empty() {
-                    let desc_prefix = if is_last_project { "   " } else { "│  " };
-                    let desc_inner = if is_last_group { "    " } else { "│   " };
-                    lines.push(Line::from(vec![
-                        Span::styled(desc_prefix, Style::default().fg(Color::DarkGray)),
-                        Span::styled(desc_inner, Style::default().fg(Color::DarkGray)),
-                        Span::styled(format!("└ {}", desc), Style::default().fg(Color::Magenta)),
-                    ]));
-                }
+                    // Build status indicator
+                    let (status_icon, status_color) = match task_tool.subagent_status.as_deref() {
+                        Some("completed") => ("✓", Color::Green),
+                        Some("running") => ("⟳", Color::Yellow),
+                        Some("waiting") => ("⏸", Color::Yellow),
+                        _ => ("?", Color::DarkGray),
+                    };
 
-                // Show tools under this agent
-                let agent_prefix = if is_last_project { "   " } else { "│  " };
-                let inner_prefix = if is_last_group { "    " } else { "│   " };
+                    // Build stats string
+                    let mut stats = Vec::new();
+                    if let Some(duration) = task_tool.subagent_duration_ms {
+                        let secs = duration / 1000;
+                        if secs >= 60 {
+                            stats.push(format!("{}m{}s", secs / 60, secs % 60));
+                        } else {
+                            stats.push(format!("{}s", secs));
+                        }
+                    }
+                    if let Some(count) = task_tool.subagent_tool_count {
+                        stats.push(format!("{}tools", count));
+                    }
+                    let stats_str = if stats.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", stats.join(", "))
+                    };
 
-                for (tool_idx, tool) in tools.iter().take(4).enumerate() {
-                    let is_last_tool = tool_idx == tools.len().min(4) - 1;
-                    let tool_connector = if is_last_tool { "└─" } else { "├─" };
-
-                    let tool_color = get_tool_color(&tool.tool_name);
-                    let tool_desc = tool.description.as_ref()
-                        .map(|d| truncate_str(d, inner.width.saturating_sub(25) as usize))
-                        .unwrap_or_default();
-
-                    lines.push(Line::from(vec![
-                        Span::styled(agent_prefix, Style::default().fg(Color::DarkGray)),
-                        Span::styled(inner_prefix, Style::default().fg(Color::DarkGray)),
-                        Span::styled(tool_connector, Style::default().fg(Color::DarkGray)),
-                        Span::styled(format!(" {:8}", tool.tool_name), Style::default().fg(tool_color)),
-                        Span::styled(tool_desc, Style::default().fg(Color::DarkGray)),
-                    ]));
-                }
-            } else {
-                // Tools not under an agent
-                for (tool_idx, tool) in tools.iter().take(5).enumerate() {
-                    let is_last_tool = tool_idx == tools.len().min(5) - 1 && is_last_group;
-                    let tool_connector = if is_last_tool { "└─" } else { "├─" };
-
-                    let tool_color = get_tool_color(&tool.tool_name);
-                    let tool_desc = tool.description.as_ref()
-                        .map(|d| truncate_str(d, inner.width.saturating_sub(18) as usize))
+                    let desc = task_tool
+                        .description
+                        .as_ref()
+                        .map(|d| truncate_str(d, inner.width.saturating_sub(30) as usize))
                         .unwrap_or_default();
 
                     lines.push(Line::from(vec![
                         Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
-                        Span::styled(tool_connector, Style::default().fg(Color::DarkGray)),
-                        Span::styled(format!(" {:8}", tool.tool_name), Style::default().fg(tool_color)),
-                        Span::styled(tool_desc, Style::default().fg(Color::DarkGray)),
+                        Span::styled(group_connector, Style::default().fg(Color::DarkGray)),
+                        Span::styled(" 🤖 ", Style::default()),
+                        Span::styled(
+                            format!("{}", status_icon),
+                            Style::default().fg(status_color),
+                        ),
+                        Span::styled(
+                            format!(" {}", agent_type),
+                            Style::default().fg(Color::Magenta).bold(),
+                        ),
+                        Span::styled(stats_str, Style::default().fg(Color::DarkGray)),
                     ]));
+
+                    // Show description on next line if exists
+                    if !desc.is_empty() {
+                        let desc_prefix = if is_last_project { "   " } else { "│  " };
+                        let desc_inner = if is_last_group { "    " } else { "│   " };
+                        lines.push(Line::from(vec![
+                            Span::styled(desc_prefix, Style::default().fg(Color::DarkGray)),
+                            Span::styled(desc_inner, Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                format!("└ {}", desc),
+                                Style::default().fg(Color::Magenta),
+                            ),
+                        ]));
+                    }
+
+                    // Show tools under this agent
+                    let agent_prefix = if is_last_project { "   " } else { "│  " };
+                    let inner_prefix = if is_last_group { "    " } else { "│   " };
+
+                    for (tool_idx, tool) in tools.iter().take(4).enumerate() {
+                        let is_last_tool = tool_idx == tools.len().min(4) - 1;
+                        let tool_connector = if is_last_tool { "└─" } else { "├─" };
+
+                        let tool_color = get_tool_color(&tool.tool_name);
+                        let tool_desc = tool
+                            .description
+                            .as_ref()
+                            .map(|d| truncate_str(d, inner.width.saturating_sub(25) as usize))
+                            .unwrap_or_default();
+
+                        lines.push(Line::from(vec![
+                            Span::styled(agent_prefix, Style::default().fg(Color::DarkGray)),
+                            Span::styled(inner_prefix, Style::default().fg(Color::DarkGray)),
+                            Span::styled(tool_connector, Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                format!(" {:8}", tool.tool_name),
+                                Style::default().fg(tool_color),
+                            ),
+                            Span::styled(tool_desc, Style::default().fg(Color::DarkGray)),
+                        ]));
+                    }
+                } else {
+                    // Tools not under an agent
+                    for (tool_idx, tool) in tools.iter().take(5).enumerate() {
+                        let is_last_tool = tool_idx == tools.len().min(5) - 1 && is_last_group;
+                        let tool_connector = if is_last_tool { "└─" } else { "├─" };
+
+                        let tool_color = get_tool_color(&tool.tool_name);
+                        let tool_desc = tool
+                            .description
+                            .as_ref()
+                            .map(|d| truncate_str(d, inner.width.saturating_sub(18) as usize))
+                            .unwrap_or_default();
+
+                        lines.push(Line::from(vec![
+                            Span::styled(tree_prefix, Style::default().fg(Color::DarkGray)),
+                            Span::styled(tool_connector, Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                format!(" {:8}", tool.tool_name),
+                                Style::default().fg(tool_color),
+                            ),
+                            Span::styled(tool_desc, Style::default().fg(Color::DarkGray)),
+                        ]));
+                    }
                 }
             }
         }
 
         // Spacing between projects
         if !is_last_project {
-            lines.push(Line::from(Span::styled("│", Style::default().fg(Color::DarkGray))));
+            lines.push(Line::from(Span::styled(
+                "│",
+                Style::default().fg(Color::DarkGray),
+            )));
         }
     }
 
@@ -1131,11 +1288,18 @@ fn render_tree_view(f: &mut Frame, app: &App, area: Rect) {
 
     // Add scroll indicator if needed
     if total_lines > visible_height {
-        let scroll_info = format!(" [{}/{}] ", app.scroll_offset + 1, total_lines.saturating_sub(visible_height) + 1);
-        lines.insert(0, Line::from(vec![
-            Span::styled("↑↓ scroll", Style::default().fg(Color::DarkGray)),
-            Span::styled(scroll_info, Style::default().fg(Color::Cyan)),
-        ]));
+        let scroll_info = format!(
+            " [{}/{}] ",
+            app.scroll_offset + 1,
+            total_lines.saturating_sub(visible_height) + 1
+        );
+        lines.insert(
+            0,
+            Line::from(vec![
+                Span::styled("↑↓ scroll", Style::default().fg(Color::DarkGray)),
+                Span::styled(scroll_info, Style::default().fg(Color::Cyan)),
+            ]),
+        );
     }
 
     // Slice lines based on scroll offset
@@ -1162,8 +1326,8 @@ fn get_tool_color(tool_name: &str) -> Color {
 
 fn render_footer(f: &mut Frame, _app: &App, area: Rect) {
     let help = Paragraph::new(Span::styled(
-        " j/k ↑↓: Scroll │ g/G: Top/Bottom │ r: Refresh │ q: Quit ",
-        Style::default().fg(Color::DarkGray)
+        " j/k ↑↓: Scroll │ g/G: Top/Bottom │ Enter: Toggle │ r: Refresh │ q: Quit ",
+        Style::default().fg(Color::DarkGray),
     ));
     f.render_widget(help, area);
 }
@@ -1212,26 +1376,29 @@ fn main() -> Result<()> {
 
         if event::poll(Duration::from_millis(50))? {
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    match key.code {
-                        KeyCode::Char('q') => break,
-                        KeyCode::Char('r') => app.refresh()?,
-                        KeyCode::Char('j') | KeyCode::Down => app.scroll_down(1, 500, 20),
-                        KeyCode::Char('k') | KeyCode::Up => app.scroll_up(1),
-                        KeyCode::Char('d') => app.scroll_down(10, 500, 20),
-                        KeyCode::Char('u') => app.scroll_up(10),
-                        KeyCode::Char('g') => app.scroll_offset = 0,
-                        KeyCode::Char('G') => app.scroll_down(500, 500, 20),
-                        _ => {}
+                Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+                    KeyCode::Char('q') => break,
+                    KeyCode::Char('r') => app.refresh()?,
+                    KeyCode::Char('j') | KeyCode::Down => app.scroll_down(1, 500, 20),
+                    KeyCode::Char('k') | KeyCode::Up => app.scroll_up(1),
+                    KeyCode::Char('d') => app.scroll_down(10, 500, 20),
+                    KeyCode::Char('u') => app.scroll_up(10),
+                    KeyCode::Char('g') => app.scroll_offset = 0,
+                    KeyCode::Char('G') => app.scroll_down(500, 500, 20),
+                    KeyCode::Enter => {
+                        let project_names: Vec<String> =
+                            app.projects.iter().map(|p| p.name.clone()).collect();
+                        for name in project_names {
+                            app.toggle_project_expansion(&name);
+                        }
                     }
-                }
-                Event::Mouse(mouse) => {
-                    match mouse.kind {
-                        MouseEventKind::ScrollUp => app.scroll_up(3),
-                        MouseEventKind::ScrollDown => app.scroll_down(3, 500, 20),
-                        _ => {}
-                    }
-                }
+                    _ => {}
+                },
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::ScrollUp => app.scroll_up(3),
+                    MouseEventKind::ScrollDown => app.scroll_down(3, 500, 20),
+                    _ => {}
+                },
                 _ => {}
             }
         }

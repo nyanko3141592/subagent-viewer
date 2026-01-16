@@ -1,7 +1,9 @@
-# Subagent Viewer
+# aiwatch
 
-A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode subagent activity in real-time.
+A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode AI agent activity in real-time.
 
+[![Crates.io](https://img.shields.io/crates/v/aiwatch.svg)](https://crates.io/crates/aiwatch)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Rust](https://img.shields.io/badge/rust-%23000000.svg?style=flat&logo=rust&logoColor=white)
 
 ## Features
@@ -27,28 +29,33 @@ A TUI (Terminal UI) tool for monitoring Claude Code and OpenCode subagent activi
 
 ## Installation
 
+### From crates.io (Recommended)
+
+```bash
+cargo install aiwatch
+```
+
 ### From source
 
 ```bash
 # Clone the repository
-git clone https://github.com/naoking158/subagent-viewer.git
+git clone https://github.com/nyanko3141592/subagent-viewer.git
 cd subagent-viewer
 
 # Build in release mode
 cargo build --release
 
 # Run directly
-./target/release/subagent-viewer
+./target/release/aiwatch
 ```
 
-### Install to PATH
+### Install from source to PATH
 
 ```bash
-# Install from source to your PATH
 cargo install --path .
 ```
 
-Now you can run `subagent-viewer` from anywhere.
+Now you can run `aiwatch` from anywhere.
 
 ### Dependencies
 
@@ -60,7 +67,7 @@ Now you can run `subagent-viewer` from anywhere.
 Run the viewer in a separate terminal while using Claude Code or OpenCode:
 
 ```bash
-subagent-viewer
+aiwatch
 ```
 
 The viewer will automatically:
@@ -73,14 +80,14 @@ The viewer will automatically:
 ### Quick Start
 
 1. Start Claude Code or OpenCode in one terminal
-2. In another terminal, run `subagent-viewer`
+2. In another terminal, run `aiwatch`
 3. Watch your AI assistant's activity in real-time
 4. Use `q` to quit when done
 
 ### Example Output
 
 ```
- 🔭 Subagent Viewer │ ● 2 active │ ⏱ 00:05:23
+ 🔭 aiwatch │ ● 2 active │ ⏱ 00:05:23
 ┌────────────────────────────────────────────────────────┐
 │ ● 🤖 SubagentViewer (now) 📊 45k/200k (22%) ✓2 ○3    │
 │   ├─ 📋 TODOs                                          │
@@ -247,7 +254,7 @@ These appear below project headers when a project is idle and waiting for user i
 
 ## FAQ
 
-**Q: Does Subagent Viewer modify any files?**
+**Q: Does aiwatch modify any files?**
 A: No, it only reads logs and data files from Claude Code/OpenCode directories.
 
 **Q: Can I use it with both Claude Code and OpenCode simultaneously?**
