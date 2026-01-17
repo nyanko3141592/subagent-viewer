@@ -35,6 +35,17 @@ const MAX_TOOLS_PER_SESSION: usize = 50;
 const ACTIVE_THRESHOLD_SECS: u64 = 30;
 const RECENT_THRESHOLD_SECS: u64 = 300;
 
+// Color Palette (6 colors)
+mod colors {
+    use ratatui::style::Color;
+    pub const PRIMARY: Color = Color::Cyan;      // Selection, headers
+    pub const SECONDARY: Color = Color::Magenta; // Agents, Task
+    pub const MUTED: Color = Color::DarkGray;    // Inactive, secondary info
+    pub const SUCCESS: Color = Color::Green;     // Active, completed
+    pub const WARNING: Color = Color::Yellow;    // Pending, bash/write
+    pub const ALERT: Color = Color::Red;         // Waiting for input
+}
+
 #[derive(Debug, Clone)]
 struct Project {
     name: String,
@@ -122,6 +133,7 @@ impl Project {
             .unwrap_or(&SessionState::Unknown)
     }
 
+    #[allow(dead_code)]
     fn running_agents(&self) -> Vec<&str> {
         let mut agents = Vec::new();
         for session in &self.sessions {
@@ -138,6 +150,40 @@ impl Project {
             }
         }
         agents
+    }
+
+    /// Calculate priority for sorting (higher = needs attention sooner)
+    fn priority(&self) -> u64 {
+        let state = self.session_state();
+        let is_active = self.is_active();
+        let wait_secs = self.seconds_since_activity().unwrap_or(0);
+        calculate_priority(state, is_active, wait_secs)
+    }
+
+    /// Check if this project is waiting for user action
+    #[allow(dead_code)]
+    fn is_waiting(&self) -> bool {
+        !self.is_active() && matches!(
+            self.session_state(),
+            SessionState::AwaitingInput | SessionState::AwaitingBash | SessionState::AwaitingFileChange
+        )
+    }
+
+    /// Get wait time description for waiting projects
+    #[allow(dead_code)]
+    fn wait_time_display(&self) -> Option<String> {
+        if !self.is_waiting() {
+            return None;
+        }
+        self.seconds_since_activity().map(|secs| {
+            if secs < 60 {
+                format!("{}秒", secs)
+            } else if secs < 3600 {
+                format!("{}分", secs / 60)
+            } else {
+                format!("{}時間", secs / 3600)
+            }
+        })
     }
 }
 
@@ -204,6 +250,7 @@ struct App {
     scroll_offset: usize,
     expanded_projects: HashSet<String>,
     selected_project_index: usize,
+    compact_mode: bool,
     // Filter state
     filter_cwd: bool,
     cwd: PathBuf,
@@ -230,6 +277,7 @@ impl App {
             scroll_offset: 0,
             expanded_projects: HashSet::new(),
             selected_project_index: 0,
+            compact_mode: false,
             filter_cwd: false,
             cwd,
             previous_active_states: HashMap::new(),
@@ -341,22 +389,16 @@ impl App {
         }
 
         let mut projects: Vec<Project> = projects_map.into_values().collect();
-        // Sort by activity: recently active (within 60s) first, then by recency
-        // When both active or both inactive, use name as primary tiebreaker for stable ordering
+        // Sort by priority: higher priority (needs attention) first
+        // Priority order: AwaitingInput > AwaitingBash/FileChange > Running > Completed
+        // Within same priority level, longer wait time comes first
         projects.sort_by(|a, b| {
-            let a_secs = a.seconds_since_activity().unwrap_or(u64::MAX);
-            let b_secs = b.seconds_since_activity().unwrap_or(u64::MAX);
-            let a_active = a_secs < 60;
-            let b_active = b_secs < 60;
+            let a_priority = a.priority();
+            let b_priority = b.priority();
 
-            match (a_active, b_active) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                (true, true) => a.name.cmp(&b.name), // Both active: stable alphabetical order
-                (false, false) => match a_secs.cmp(&b_secs) {
-                    std::cmp::Ordering::Equal => a.name.cmp(&b.name),
-                    other => other,
-                },
+            match b_priority.cmp(&a_priority) {
+                std::cmp::Ordering::Equal => a.name.cmp(&b.name), // Stable alphabetical order
+                other => other,
             }
         });
 
@@ -968,10 +1010,45 @@ impl App {
         }
     }
 
+    /// Adjust scroll offset to keep selected project visible
+    fn adjust_scroll_for_selection(&mut self, visible_height: usize) {
+        if self.projects.is_empty() {
+            return;
+        }
+
+        // Calculate cumulative heights to find selected project's position
+        let mut cumulative_height = 0usize;
+        let mut selected_start = 0usize;
+        let mut selected_height = 3usize; // Default collapsed height
+
+        for (i, project) in self.projects.iter().enumerate() {
+            let card_height = if self.is_project_expanded(&project.name) { 6 } else { 3 };
+            if i == self.selected_project_index {
+                selected_start = cumulative_height;
+                selected_height = card_height;
+                break;
+            }
+            cumulative_height += card_height;
+        }
+
+        let selected_end = selected_start + selected_height;
+
+        // Adjust scroll to keep selection visible
+        if selected_start < self.scroll_offset {
+            self.scroll_offset = selected_start;
+        } else if selected_end > self.scroll_offset + visible_height {
+            self.scroll_offset = selected_end.saturating_sub(visible_height);
+        }
+    }
+
     fn toggle_cwd_filter(&mut self) {
         self.filter_cwd = !self.filter_cwd;
         self.scroll_offset = 0;
         self.selected_project_index = 0;
+    }
+
+    fn toggle_compact_mode(&mut self) {
+        self.compact_mode = !self.compact_mode;
     }
 }
 
@@ -982,6 +1059,29 @@ fn format_time_ago(secs: u64) -> String {
         s if s < 60 => format!("{}s", s),
         s if s < 3600 => format!("{}m", s / 60),
         s => format!("{}h", s / 3600),
+    }
+}
+
+/// Calculate priority for sorting (higher = more urgent, needs attention first)
+/// Priority order: AwaitingInput > AwaitingBash/FileChange > Running > Completed
+fn calculate_priority(state: &SessionState, is_active: bool, wait_secs: u64) -> u64 {
+    let base_priority = if is_active {
+        50 // Running actively - medium priority, let it work
+    } else {
+        match state {
+            SessionState::AwaitingInput => 100,  // Needs user input - highest priority
+            SessionState::AwaitingBash | SessionState::AwaitingFileChange => 80, // Needs approval
+            SessionState::Running => 50,
+            SessionState::Completed => 10,
+            SessionState::Unknown => 5,
+        }
+    };
+
+    // Add wait time bonus for waiting states (longer wait = higher priority)
+    if !is_active && matches!(state, SessionState::AwaitingInput | SessionState::AwaitingBash | SessionState::AwaitingFileChange) {
+        base_priority + wait_secs.min(1000) // Cap bonus, but prioritize longer waits
+    } else {
+        base_priority
     }
 }
 
@@ -1024,15 +1124,24 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
 
 fn ui(f: &mut Frame, app: &App) {
     let area = f.area();
-    let summary_height = calculate_summary_height(app, area.width);
 
-    // Compact mode: only show summary when height is very small
-    if area.height <= 5 {
-        render_project_summary(f, app, area);
+    // Compact mode: header + summary only
+    if app.compact_mode || area.height <= 5 {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // Header
+                Constraint::Min(1),    // Summary
+            ])
+            .split(area);
+
+        render_header_minimal(f, app, chunks[0]);
+        render_project_summary(f, app, chunks[1]);
         return;
     }
 
     // Normal mode with summary
+    let summary_height = calculate_summary_height(app, area.width);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -1071,31 +1180,18 @@ fn calculate_summary_height(app: &App, width: u16) -> u16 {
     (rows as u16).min(3).max(1)
 }
 
-fn agent_emoji(agent_type: &str) -> &'static str {
-    match agent_type {
-        "Explore" => "🔍",
-        "Plan" => "📝",
-        "Bash" => "💻",
-        "general-purpose" => "🤖",
-        "code-simplifier" => "✨",
-        "claude-code-guide" => "📚",
-        "statusline-setup" => "⚙️",
-        _ => "🤖",
-    }
-}
-
 /// Get status icon and color based on session state and activity
 fn get_status_icon(state: &SessionState, is_active: bool) -> (&'static str, Color) {
     if is_active {
-        return ("⟳", Color::Green);
+        return ("●", colors::SUCCESS);
     }
     match state {
-        SessionState::Completed => ("✓", Color::Green),
-        SessionState::AwaitingBash => ("⏸", Color::Yellow),
-        SessionState::AwaitingFileChange => ("⏸", Color::Yellow),
-        SessionState::AwaitingInput => ("⏹", Color::Red), // 停止アイコン+赤で目立つ
-        SessionState::Running => ("⟳", Color::Cyan),
-        SessionState::Unknown => ("?", Color::DarkGray),
+        SessionState::Completed => ("✓", colors::SUCCESS),
+        SessionState::AwaitingBash => ("○", colors::WARNING),
+        SessionState::AwaitingFileChange => ("○", colors::WARNING),
+        SessionState::AwaitingInput => ("!", colors::ALERT),
+        SessionState::Running => ("●", colors::PRIMARY),
+        SessionState::Unknown => ("?", colors::MUTED),
     }
 }
 
@@ -1110,114 +1206,97 @@ fn render_project_summary(f: &mut Frame, app: &App, area: Rect) {
     if recent_projects.is_empty() {
         let msg = Paragraph::new(Span::styled(
             " No recent activity",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(colors::MUTED),
         ));
         f.render_widget(msg, area);
         return;
     }
 
-    // Build project tiles as spans (not strings)
-    struct ProjectTile {
-        name: String,
-        status_icon: &'static str,
-        status_color: Color,
-        agent_icons: String,
-    }
+    // Build compact summary: "ProjectA ● | ProjectB ○"
+    let mut spans: Vec<Span> = Vec::new();
 
-    let mut tiles: Vec<ProjectTile> = Vec::new();
+    for (i, project) in recent_projects.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" | ", Style::default().fg(colors::MUTED)));
+        }
 
-    for project in recent_projects {
         let session_state = project.session_state();
         let is_active = project.is_active();
-        let running_agents = project.running_agents();
-
-        // Get compact status (icon only)
         let (status_icon, status_color) = get_status_icon(session_state, is_active);
 
-        // Build agent icons string
-        let agent_icons: String = running_agents
-            .iter()
-            .map(|a| agent_emoji(a))
-            .collect::<Vec<_>>()
-            .join("");
-
         // Truncate project name if too long
-        let name = if project.name.len() > 12 {
-            format!("{}…", &project.name[..11])
+        let name = if project.name.len() > 10 {
+            format!("{}…", &project.name[..9])
         } else {
             project.name.clone()
         };
 
-        tiles.push(ProjectTile {
-            name,
+        spans.push(Span::styled(
+            format!("{} ", name),
+            Style::default().fg(Color::White),
+        ));
+        spans.push(Span::styled(
             status_icon,
-            status_color,
-            agent_icons,
-        });
+            Style::default().fg(status_color),
+        ));
     }
 
-    // Calculate items per row (more compact now)
-    let avg_item_width = 18;
-    let items_per_row = (area.width as usize / avg_item_width).max(1);
-
-    // Build lines
-    let mut lines: Vec<Line> = Vec::new();
-
-    for chunk in tiles.chunks(items_per_row) {
-        let mut spans = Vec::new();
-        for (i, tile) in chunk.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-            }
-
-            // Project name
-            spans.push(Span::styled(
-                format!(" {}", tile.name),
-                Style::default().fg(Color::White),
-            ));
-
-            // Status icon (compact)
-            spans.push(Span::styled(
-                format!(" {} ", tile.status_icon),
-                Style::default().fg(tile.status_color),
-            ));
-
-            // Agent icons if any
-            if !tile.agent_icons.is_empty() {
-                spans.push(Span::styled(
-                    tile.agent_icons.clone(),
-                    Style::default().fg(Color::Magenta),
-                ));
-            }
-        }
-        lines.push(Line::from(spans));
-    }
-
-    let paragraph = Paragraph::new(lines);
+    let paragraph = Paragraph::new(Line::from(spans));
     f.render_widget(paragraph, area);
 }
 
 fn render_header_minimal(f: &mut Frame, app: &App, area: Rect) {
     let (_, _, active_projects) = app.stats();
 
-    // Count waiting projects
-    let waiting_count = app
-        .projects
+    // Count and get max wait time for each category
+    let mut input_waiting: Vec<&Project> = Vec::new();
+    let mut approval_waiting: Vec<&Project> = Vec::new();
+
+    for p in &app.projects {
+        if p.is_active() {
+            continue;
+        }
+        match p.session_state() {
+            SessionState::AwaitingInput => input_waiting.push(p),
+            SessionState::AwaitingBash | SessionState::AwaitingFileChange => approval_waiting.push(p),
+            _ => {}
+        }
+    }
+
+    // Get max wait time for input waiting (most urgent)
+    let max_input_wait = input_waiting
         .iter()
-        .filter(|p| {
-            !p.is_active()
-                && matches!(
-                    p.session_state(),
-                    SessionState::AwaitingBash
-                        | SessionState::AwaitingFileChange
-                        | SessionState::AwaitingInput
-                )
-        })
-        .count();
+        .filter_map(|p| p.seconds_since_activity())
+        .max();
 
     let mut spans = vec![Span::styled(" ", Style::default())];
 
-    // Active count
+    // Input waiting (highest priority - RED)
+    if !input_waiting.is_empty() {
+        let wait_str = max_input_wait
+            .map(|secs| {
+                if secs < 60 { format!(" {}秒", secs) }
+                else if secs < 3600 { format!(" {}分", secs / 60) }
+                else { format!(" {}時間", secs / 3600) }
+            })
+            .unwrap_or_default();
+        spans.push(Span::styled(
+            format!(" ⏹ {} 入力待ち{} ", input_waiting.len(), wait_str),
+            Style::default().fg(Color::White).bg(Color::Red),
+        ));
+        spans.push(Span::styled(" ", Style::default()));
+    }
+
+    // Approval waiting (medium priority - YELLOW)
+    if !approval_waiting.is_empty() {
+        spans.push(Span::styled(
+            format!(" ⏸ {} 承認待ち ", approval_waiting.len()),
+            Style::default().fg(Color::Black).bg(Color::Yellow),
+        ));
+        spans.push(Span::styled(" ", Style::default()));
+    }
+
+    // Active count (low priority - GREEN)
     if active_projects > 0 {
         spans.push(Span::styled(
             format!(" ● {} 実行中 ", active_projects),
@@ -1225,21 +1304,10 @@ fn render_header_minimal(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    // Waiting count
-    if waiting_count > 0 {
-        if active_projects > 0 {
-            spans.push(Span::styled(" ", Style::default()));
-        }
-        spans.push(Span::styled(
-            format!(" ⏸ {} 待機中 ", waiting_count),
-            Style::default().fg(Color::Black).bg(Color::Yellow),
-        ));
-    }
-
     // If nothing active or waiting
-    if active_projects == 0 && waiting_count == 0 {
+    if input_waiting.is_empty() && approval_waiting.is_empty() && active_projects == 0 {
         spans.push(Span::styled(
-            " 待機中 ",
+            " アイドル ",
             Style::default().fg(Color::DarkGray),
         ));
     }
@@ -1321,19 +1389,18 @@ fn render_project_card(f: &mut Frame, project: &Project, app: &App, area: Rect, 
 
     // Determine border color (selection takes priority for visibility)
     let border_color = if is_selected {
-        Color::Cyan
-    } else if is_alert || matches!(session_state, SessionState::AwaitingInput) && !is_active {
-        Color::Red
+        colors::PRIMARY
+    } else if is_alert || (matches!(session_state, SessionState::AwaitingInput) && !is_active) {
+        colors::ALERT
     } else if is_active {
-        Color::Green
+        colors::SUCCESS
     } else {
-        Color::DarkGray
+        colors::MUTED
     };
 
-    // Build title with project name and status
+    // Build title: simplified format "▼ ProjectName ●"
     let expand_icon = if app.is_project_expanded(&project.name) { "▼" } else { "▶" };
-    let selection_marker = if is_selected { ">" } else { " " };
-    let title = format!("{}{} {} {} ", selection_marker, expand_icon, project.name, status_icon);
+    let title = format!(" {} {} {} ", expand_icon, project.name, status_icon);
 
     let block = Block::default()
         .title(Span::styled(title, Style::default().fg(status_color).bold()))
@@ -1383,25 +1450,25 @@ fn build_project_info_line(project: &Project) -> Line<'static> {
     if let Some(branch) = project.git_branch() {
         spans.push(Span::styled(
             format!(" 🌿{}", truncate_str(branch, 10)),
-            Style::default().fg(Color::Green),
+            Style::default().fg(colors::SUCCESS),
         ));
     }
 
     // Time ago
     spans.push(Span::styled(
         format!(" {}", project.time_ago()),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(colors::MUTED),
     ));
 
     // Context
     let context_str = project.context_display();
     if !context_str.is_empty() {
         let ctx_color = if project.context_used() > 150_000 {
-            Color::Red
+            colors::ALERT
         } else if project.context_used() > 100_000 {
-            Color::Yellow
+            colors::WARNING
         } else {
-            Color::DarkGray
+            colors::MUTED
         };
         spans.push(Span::styled(
             format!(" 📊{}", context_str),
@@ -1414,41 +1481,40 @@ fn build_project_info_line(project: &Project) -> Line<'static> {
     if completed > 0 || pending > 0 {
         spans.push(Span::styled(
             format!(" ✓{} ○{}", completed, pending),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(colors::MUTED),
         ));
     }
 
     Line::from(spans)
 }
 
-/// Render expanded project content (TODOs, tools, etc.)
+/// Render expanded project content (TODOs, tools, etc.) with tree structure
 fn render_project_content(lines: &mut Vec<Line<'static>>, project: &Project, _app: &App, width: u16) {
-    let session_state = project.session_state();
-    let is_idle = !project.is_active()
-        && project.seconds_since_activity().map_or(false, |s| s > ACTIVE_THRESHOLD_SECS);
-
-    // Status indicator
-    if is_idle {
-        let (status_icon, status_color) = get_status_icon(session_state, false);
-        lines.push(Line::from(Span::styled(
-            format!(" {} ", status_icon),
-            Style::default().fg(status_color).bold(),
-        )));
-    }
-
-    // TODOs
     let all_todos = collect_unique_todos(project);
-    if !all_todos.is_empty() {
-        lines.push(Line::from(Span::styled(
-            " 📋 TODOs",
-            Style::default().fg(Color::Cyan).bold(),
-        )));
+    let all_tools = collect_unique_tools(project);
+    let tool_groups = group_tools_by_task(&all_tools);
 
-        for todo in all_todos.iter().take(5) {
+    let has_todos = !all_todos.is_empty();
+    let has_tools = !tool_groups.is_empty();
+
+    // TODOs section
+    if has_todos {
+        let branch = if has_tools { "├─" } else { "└─" };
+        lines.push(Line::from(vec![
+            Span::styled(branch, Style::default().fg(colors::MUTED)),
+            Span::styled(" 📋 TODOs", Style::default().fg(colors::PRIMARY).bold()),
+        ]));
+
+        let todo_count = all_todos.len().min(5);
+        for (i, todo) in all_todos.iter().take(5).enumerate() {
+            let is_last_todo = i == todo_count - 1;
+            let prefix = if has_tools { "│  " } else { "   " };
+            let branch = if is_last_todo { "└─" } else { "├─" };
+
             let (icon, color) = match todo.status.as_str() {
-                "completed" => ("✓", Color::Green),
-                "in_progress" => ("▶", Color::Yellow),
-                _ => ("○", Color::DarkGray),
+                "completed" => ("✓", colors::SUCCESS),
+                "in_progress" => ("▶", colors::WARNING),
+                _ => ("○", colors::MUTED),
             };
 
             let text = if todo.status == "in_progress" {
@@ -1458,13 +1524,15 @@ fn render_project_content(lines: &mut Vec<Line<'static>>, project: &Project, _ap
             };
 
             lines.push(Line::from(vec![
-                Span::styled(format!("  {} ", icon), Style::default().fg(color)),
+                Span::styled(prefix, Style::default().fg(colors::MUTED)),
+                Span::styled(branch, Style::default().fg(colors::MUTED)),
+                Span::styled(format!(" {} ", icon), Style::default().fg(color)),
                 Span::styled(
-                    truncate_str(text, width.saturating_sub(6) as usize),
+                    truncate_str(text, width.saturating_sub(10) as usize),
                     if todo.status == "in_progress" {
                         Style::default().fg(Color::White).bold()
                     } else if todo.status == "completed" {
-                        Style::default().fg(Color::DarkGray)
+                        Style::default().fg(colors::MUTED)
                     } else {
                         Style::default().fg(Color::Gray)
                     },
@@ -1473,17 +1541,19 @@ fn render_project_content(lines: &mut Vec<Line<'static>>, project: &Project, _ap
         }
     }
 
-    // Tools
-    let all_tools = collect_unique_tools(project);
-    let tool_groups = group_tools_by_task(&all_tools);
+    // Tools section
+    let group_count = tool_groups.len();
+    for (group_idx, (task, tools)) in tool_groups.iter().enumerate() {
+        let is_last_group = group_idx == group_count - 1;
+        let group_branch = if is_last_group { "└─" } else { "├─" };
+        let child_prefix = if is_last_group { "   " } else { "│  " };
 
-    for (task, tools) in &tool_groups {
         if let Some(task_tool) = task {
-            let agent_type = task_tool.subagent_type.as_deref().unwrap_or("Agent");
+            let agent_type = task_tool.subagent_type.as_deref().unwrap_or("Agent").to_string();
             let (status_icon, status_color) = match task_tool.subagent_status.as_deref() {
-                Some("completed") => ("✓", Color::Green),
-                Some("running") => ("⟳", Color::Yellow),
-                _ => ("?", Color::DarkGray),
+                Some("completed") => ("✓", colors::SUCCESS),
+                Some("running") => ("⟳", colors::WARNING),
+                _ => ("?", colors::MUTED),
             };
 
             let mut stats = Vec::new();
@@ -1500,37 +1570,41 @@ fn render_project_content(lines: &mut Vec<Line<'static>>, project: &Project, _ap
             };
 
             lines.push(Line::from(vec![
+                Span::styled(group_branch, Style::default().fg(colors::MUTED)),
                 Span::styled(" 🤖 ", Style::default()),
                 Span::styled(status_icon, Style::default().fg(status_color)),
-                Span::styled(
-                    format!(" {}", agent_type),
-                    Style::default().fg(Color::Magenta).bold(),
-                ),
-                Span::styled(stats_str, Style::default().fg(Color::DarkGray)),
+                Span::styled(format!(" {}", agent_type), Style::default().fg(colors::SECONDARY).bold()),
+                Span::styled(stats_str, Style::default().fg(colors::MUTED)),
             ]));
 
-            // Tool list inline
-            if !tools.is_empty() {
-                let tool_names: Vec<&str> = tools.iter().take(4).map(|t| t.tool_name.as_str()).collect();
-                lines.push(Line::from(Span::styled(
-                    format!("    {}", tool_names.join(" ")),
-                    Style::default().fg(Color::DarkGray),
-                )));
+            // Sub-tools under agent
+            let tool_count = tools.len().min(4);
+            for (i, tool) in tools.iter().take(4).enumerate() {
+                let is_last_tool = i == tool_count - 1;
+                let tool_branch = if is_last_tool { "└─" } else { "├─" };
+                let tool_color = get_tool_color(&tool.tool_name);
+
+                lines.push(Line::from(vec![
+                    Span::styled(child_prefix, Style::default().fg(colors::MUTED)),
+                    Span::styled(tool_branch, Style::default().fg(colors::MUTED)),
+                    Span::styled(format!(" {}", tool.tool_name), Style::default().fg(tool_color)),
+                ]));
             }
         } else {
             // Non-agent tools
-            for tool in tools.iter().take(5) {
+            let tool_count = tools.len().min(5);
+            for (i, tool) in tools.iter().take(5).enumerate() {
+                let is_last_tool = i == tool_count - 1 && is_last_group;
+                let tool_branch = if is_last_tool { "└─" } else { "├─" };
                 let tool_color = get_tool_color(&tool.tool_name);
                 let desc = tool.description.as_ref()
-                    .map(|d| truncate_str(d, width.saturating_sub(12) as usize))
+                    .map(|d| truncate_str(d, width.saturating_sub(14) as usize))
                     .unwrap_or_default();
 
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("  {:8}", tool.tool_name),
-                        Style::default().fg(tool_color),
-                    ),
-                    Span::styled(desc, Style::default().fg(Color::DarkGray)),
+                    Span::styled(tool_branch, Style::default().fg(colors::MUTED)),
+                    Span::styled(format!(" {:8}", tool.tool_name), Style::default().fg(tool_color)),
+                    Span::styled(desc, Style::default().fg(colors::MUTED)),
                 ]));
             }
         }
@@ -1621,14 +1695,9 @@ fn render_multi_column(f: &mut Frame, app: &App, inner: Rect, cols: usize) {
 
 fn get_tool_color(tool_name: &str) -> Color {
     match tool_name {
-        "Task" => Color::Magenta,
-        "Bash" => Color::Yellow,
-        "Read" => Color::Blue,
-        "Write" | "Edit" => Color::Green,
-        "Grep" | "Glob" => Color::Cyan,
-        "TodoWrite" => Color::LightMagenta,
-        "WebFetch" | "WebSearch" => Color::LightCyan,
-        _ => Color::Gray,
+        "Task" => colors::SECONDARY,
+        "Bash" | "Write" | "Edit" => colors::WARNING,
+        _ => colors::MUTED,
     }
 }
 
@@ -1688,20 +1757,20 @@ fn group_tools_by_task<'a>(tools: &[&'a ToolUse]) -> Vec<(Option<&'a ToolUse>, V
 }
 
 fn render_footer(f: &mut Frame, app: &App, area: Rect) {
-    let filter_label = if app.filter_cwd { "c ✓CWD" } else { "c CWD" };
-    let filter_color = if app.filter_cwd { Color::Green } else { Color::Yellow };
+    let cwd_icon = if app.filter_cwd { "✓" } else { " " };
+    let compact_icon = if app.compact_mode { "✓" } else { " " };
 
     let help_spans = vec![
-        Span::styled(" ↑↓jk", Style::default().fg(Color::Yellow)),
-        Span::styled(" Select  ", Style::default().fg(Color::DarkGray)),
-        Span::styled("Enter/Space", Style::default().fg(Color::Yellow)),
-        Span::styled(" Toggle  ", Style::default().fg(Color::DarkGray)),
-        Span::styled("e", Style::default().fg(Color::Yellow)),
-        Span::styled(" All  ", Style::default().fg(Color::DarkGray)),
-        Span::styled(filter_label, Style::default().fg(filter_color)),
-        Span::styled("  ", Style::default().fg(Color::DarkGray)),
-        Span::styled("q", Style::default().fg(Color::Yellow)),
-        Span::styled(" Quit", Style::default().fg(Color::DarkGray)),
+        Span::styled(" j/k", Style::default().fg(colors::WARNING)),
+        Span::styled(" nav ", Style::default().fg(colors::MUTED)),
+        Span::styled("⏎", Style::default().fg(colors::WARNING)),
+        Span::styled(" toggle ", Style::default().fg(colors::MUTED)),
+        Span::styled(format!("c[{}]", cwd_icon), Style::default().fg(colors::WARNING)),
+        Span::styled("cwd ", Style::default().fg(colors::MUTED)),
+        Span::styled(format!("v[{}]", compact_icon), Style::default().fg(colors::WARNING)),
+        Span::styled("compact ", Style::default().fg(colors::MUTED)),
+        Span::styled("q", Style::default().fg(colors::WARNING)),
+        Span::styled(" quit", Style::default().fg(colors::MUTED)),
     ];
 
     f.render_widget(Paragraph::new(Line::from(help_spans)), area);
@@ -1757,13 +1826,11 @@ fn main() -> Result<()> {
                         KeyCode::Char('r') => app.refresh()?,
                         KeyCode::Char('j') | KeyCode::Down => {
                             app.select_next_project();
-                            // Also scroll down if needed
-                            app.scroll_down(1, 500, 20);
+                            app.adjust_scroll_for_selection(20);
                         }
                         KeyCode::Char('k') | KeyCode::Up => {
                             app.select_prev_project();
-                            // Also scroll up if needed
-                            app.scroll_up(1);
+                            app.adjust_scroll_for_selection(20);
                         }
                         KeyCode::Char('d') => app.scroll_down(10, 500, 20),
                         KeyCode::Char('u') => app.scroll_up(10),
@@ -1791,6 +1858,9 @@ fn main() -> Result<()> {
                         KeyCode::Char('c') => {
                             app.toggle_cwd_filter();
                             app.refresh()?;
+                        }
+                        KeyCode::Char('v') => {
+                            app.toggle_compact_mode();
                         }
                         _ => {}
                     }

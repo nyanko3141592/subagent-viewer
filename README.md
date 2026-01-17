@@ -95,21 +95,21 @@ The viewer will automatically:
 
 ```
  ● 2 実行中  ⏸ 1 待機中
- ProjectA ⟳  │ ProjectB ✓  │ ProjectC ⏹       <- Summary bar (icons only)
-┌─ Projects ─────────────────────────────────────────────────────────────┐
-│ ┌─ ▼ SubagentViewer ⟳ ──────────────────────────┐  <- Green border     │
-│ │ 🤖 🌿main now 📊45k(22%) ✓2 ○3                │                      │
-│ │ 📋 TODOs                                       │                      │
-│ │   ▶ Add new features                           │                      │
-│ │   ✓ Write tests                                │                      │
-│ │ 🤖 ⟳ Explore (12s,2t)                          │                      │
-│ │    Bash Read Write                             │                      │
-│ └────────────────────────────────────────────────┘                      │
-│ ┌─ ▶ OtherProject ⏹ ────────────────────────────┐  <- Red border       │
-│ │ 🤖 5m 📊100k(50%)                              │     (input waiting)  │
-│ └────────────────────────────────────────────────┘                      │
-└─────────────────────────────────────────────────────────────────────────┘
- e Fold/Unfold │ ↑↓jk Scroll │ q Quit
+ ProjectA ●  | ProjectB ✓  | ProjectC !       <- Summary bar
+┌─ ▼ SubagentViewer ● ──────────────────────────┐  <- Green border (active)
+│ 🤖 🌿main now 📊45k/200k(22%) ✓2 ○3          │
+│ ├─ 📋 TODOs                                   │  <- Tree structure
+│ │  ├─ ▶ Add new features                      │
+│ │  └─ ✓ Write tests                           │
+│ └─ 🤖 ⟳ Explore (12s,3t)                      │
+│    ├─ Glob                                    │
+│    ├─ Read                                    │
+│    └─ Grep                                    │
+└───────────────────────────────────────────────┘
+┌─ ▶ OtherProject ! ────────────────────────────┐  <- Red border (input waiting)
+│ 🤖 5m 📊100k/200k(50%)                        │
+└───────────────────────────────────────────────┘
+ j/k nav ⏎ toggle c[ ]cwd v[ ]compact q quit
 ```
 
 **Card display features:**
@@ -132,11 +132,14 @@ The viewer will automatically:
 
 | Key | Action |
 |-----|--------|
+| `j` / `↓` | Select next project |
+| `k` / `↑` | Select previous project |
+| `Enter` / `Space` | Toggle expand/collapse selected project |
 | `e` | Toggle expand/collapse all projects |
-| `j` / `↓` | Down 1 line |
-| `k` / `↑` | Up 1 line |
-| `d` | Down 10 lines (page down) |
-| `u` | Up 10 lines (page up) |
+| `c` | Toggle current directory filter |
+| `v` | Toggle compact mode (summary only) |
+| `d` | Scroll down 10 lines |
+| `u` | Scroll up 10 lines |
 | `g` | Go to top |
 | `G` | Go to bottom |
 | `r` | Refresh |
@@ -173,10 +176,10 @@ It parses tool_use events from session logs and displays them grouped by project
 
 | Icon | Meaning | Color | Details |
 |------|---------|-------|---------|
-| ⟳ | Running | Green/Cyan | Project is actively running |
+| ● | Active/Running | Green/Cyan | Project is actively running |
 | ✓ | Completed | Green | Session completed successfully |
-| ⏸ | Waiting | Yellow | Waiting for Bash/File approval |
-| ⏹ | Input Waiting | Red | Waiting for user input (highlighted) |
+| ○ | Waiting | Yellow | Waiting for Bash/File approval |
+| ! | Input Waiting | Red | Waiting for user input (highlighted) |
 | ? | Unknown | Gray | Status could not be determined |
 
 ### Project Card Symbols
@@ -260,13 +263,8 @@ Each project is displayed as a bordered card with:
 | Tool | Color | Description |
 |------|-------|-------------|
 | Task | Magenta | Subagent/spawned agent tasks |
-| Bash | Yellow | Command execution in terminal |
-| Read | Blue | Reading file contents |
-| Write / Edit | Green | Writing or editing files |
-| Grep / Glob | Cyan | File/content searching |
-| TodoWrite | Light Magenta | Creating/modifying todo lists |
-| WebFetch / WebSearch | Light Cyan | Web-related operations |
-| Other | Gray | All other tools |
+| Bash / Write / Edit | Yellow | Commands and file modifications |
+| Other | Gray | All other tools (Read, Grep, etc.) |
 
 ### Scroll Indicators
 
@@ -275,16 +273,18 @@ Each project is displayed as a bordered card with:
 | ↑↓ scroll | Shows that content is scrollable |
 | [X/Y] | Current position indicator (X = current page, Y = total pages) |
 
-## Tool Colors
+## Color Palette
 
-| Tool | Color |
-|------|-------|
-| Task (Subagent) | Magenta |
-| Bash | Yellow |
-| Read | Blue |
-| Write / Edit | Green |
-| Grep / Glob | Cyan |
-| TodoWrite | Light Magenta |
+The UI uses a unified 6-color palette for consistency:
+
+| Color | Usage |
+|-------|-------|
+| Cyan (Primary) | Selection, headers, TODO section |
+| Magenta (Secondary) | Agents, Task tools |
+| Gray (Muted) | Inactive elements, tree lines |
+| Green (Success) | Active, completed |
+| Yellow (Warning) | Pending, Bash/Write/Edit tools |
+| Red (Alert) | Input waiting, context critical |
 
 ## Requirements
 
