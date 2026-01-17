@@ -94,20 +94,24 @@ The viewer will automatically:
 ### Example Output
 
 ```
- ● 2 実行中  ⏸ 1 待機中
+ ⏹ 1 入力待ち 2分  ⏸ 1 承認待ち  ● 2 実行中
  ProjectA ●  | ProjectB ✓  | ProjectC !       <- Summary bar
 ┌─ ▼ SubagentViewer ● ──────────────────────────┐  <- Green border (active)
-│ 🤖 🌿main now 📊45k/200k(22%) ✓2 ○3          │
-│ ├─ 📋 TODOs                                   │  <- Tree structure
-│ │  ├─ ▶ Add new features                      │
-│ │  └─ ✓ Write tests                           │
-│ └─ 🤖 ⟳ Explore (12s,3t)                      │
-│    ├─ Glob                                    │
-│    ├─ Read                                    │
-│    └─ Grep                                    │
+│ 🤖 🌿main 45% ✓2○3                            │  <- Info line (compact)
+│ ▶ Implementing feature X                      │  <- In-progress TODO (heading)
+│  ├ 📋 Plan         ✓ 25s  Read Edit           │  <- Completed agent (gray)
+│  ├ 🔍 Explore      ✓  1m  Grep Glob           │  <- Tree structure
+│  └ 🤖 Agent        ●  2m  Bash Read +2        │  <- Running agent (green)
+│ ✓3 ○Add tests ○Update docs                    │  <- TODO summary (horizontal)
 └───────────────────────────────────────────────┘
-┌─ ▶ OtherProject ! ────────────────────────────┐  <- Red border (input waiting)
-│ 🤖 5m 📊100k/200k(50%)                        │
+┌─ ▼ OtherProject ⏸ ────────────────────────────┐  <- Yellow (approval waiting)
+│ 🤖 🌿main 50% ✓1○2 ⚠Bash待ち[2m]             │  <- Waiting info in collapsed
+│ ⚠ BASH待ち: git push origin [2m]             │  <- Alert banner (yellow bg)
+│ ▶ Deploy to production                        │
+│  └ 🔍 Explore      ● 30s  Grep Glob           │
+└───────────────────────────────────────────────┘
+┌─ ▶ IdleProject ! ─────────────────────────────┐  <- Red border (input waiting)
+│ 🤖 5m 50% ⏹入力待ち[5m]                      │  <- Collapsed with wait info
 └───────────────────────────────────────────────┘
  j/k nav ⏎ toggle c[ ]cwd v[ ]compact q quit
 ```
@@ -115,16 +119,23 @@ The viewer will automatically:
 **Card display features:**
 - **Green border**: Active project (activity within 30 seconds)
 - **Red border**: Waiting for user input (⏹ icon)
+- **Yellow background banner**: Waiting for Bash/File approval (⚠ icon)
 - **Gray border**: Idle project
 - **▼/▶ icons**: Expanded/collapsed state
 
+**Hybrid layout (agents + TODOs):**
+- Agents displayed in one line each with tree structure (├ └)
+- Running agents shown in green (●), completed in gray (✓)
+- Tool names displayed inline (max 3, with +N for extras)
+- TODO summary in horizontal layout at bottom
+
 **Multi-column layout (wide terminal):**
 ```
-┌─ ▼ ProjectA ⟳ ─────┐  ┌─ ▼ ProjectB ✓ ─────┐  ┌─ ▶ ProjectC ⏹ ─────┐
-│ 🤖 now 📊45k ✓2 ○3 │  │ 🤖 2m 📊80k        │  │ 🤖 5m 📊100k       │
-│ 📋 TODOs           │  │ 📋 TODOs           │  └─────────────────────┘
-│   ▶ Task 1         │  │   ✓ All done       │
-│ 🤖 ⟳ Explore       │  └─────────────────────┘
+┌─ ▼ ProjectA ● ─────┐  ┌─ ▼ ProjectB ✓ ─────┐  ┌─ ▶ ProjectC ⏸ ─────┐
+│ 🤖 45% ✓2○3        │  │ 🤖 80%             │  │ 🤖 50% ⚠Bash待ち   │
+│ ▶ Task in progress │  │ All done!          │  └─────────────────────┘
+│  └ 🔍 Explore ● 2m │  └─────────────────────┘
+│ ✓2 ○Task1 ○Task2   │
 └─────────────────────┘
 ```
 
@@ -222,14 +233,13 @@ Projects waiting for user input are highlighted with a **red border** and the �
 | ▶ | In progress | Yellow |
 | ○ | Pending | Dark gray |
 
-### Subagent Status Icons
+### Subagent Status Icons (Tree View)
 
-| Icon | Meaning | When it appears |
-|------|---------|-----------------|
-| ✓ | Completed | Subagent finished successfully |
-| ⟳ | Running | Subagent is currently executing tasks |
-| ⏸ | Waiting | Subagent is waiting for user input or resources |
-| ? | Unknown | Subagent status could not be determined |
+| Icon | Color | Meaning | When it appears |
+|------|-------|---------|-----------------|
+| ✓ | Gray | Completed | Subagent finished successfully |
+| ● | Green | Running | Subagent is currently executing tasks |
+| ○ | Gray | Unknown | Subagent status could not be determined |
 
 ### Agent Type Emoji (Summary Bar)
 
@@ -245,17 +255,41 @@ Projects waiting for user input are highlighted with a **red border** and the �
 
 ### Card Structure
 
-Each project is displayed as a bordered card with:
+Each project is displayed as a bordered card with a hybrid layout:
 
+**Expanded Card (with approval waiting):**
 ```
-┌─ ▼ ProjectName ⟳ ─────────────┐  <- Title: expand icon + name + status
-│ 🤖 🌿branch now 📊45k ✓2 ○3  │  <- Info line: source, branch, time, context, todos
-│ 📋 TODOs                      │  <- TODO section header
-│   ▶ Current task              │  <- In-progress todo
-│   ✓ Completed task            │  <- Completed todo
-│ 🤖 ⟳ Explore (3m,5t)          │  <- Agent with stats (duration, tool count)
-│    Bash Read Write            │  <- Tools used by agent
+┌─ ▼ ProjectName ⏸ ─────────────┐  <- Title: expand icon + name + status
+│ 🤖 🌿branch 45% ✓2○3          │  <- Info line: source, branch, context%, todos
+│ ⚠ BASH待ち: git push [2m]    │  <- Alert banner (yellow bg) - if waiting
+│ ▶ Implementing feature X      │  <- In-progress TODO as heading
+│  ├ 📋 Plan         ✓ 25s  ... │  <- Agent: icon, name, status, duration, tools
+│  └ 🔍 Explore      ● 30s  ... │  <- Tree structure with ├ └ connectors
+│ ✓3 ○Add tests ○Update docs    │  <- TODO summary (horizontal)
 └───────────────────────────────┘
+```
+
+**Collapsed Card:**
+```
+┌─ ▶ ProjectName ● ─────────────┐  <- Collapsed indicator (▶)
+│ 🤖 🌿main 45% ✓2○3            │  <- Compact info line
+└───────────────────────────────┘
+
+┌─ ▶ ProjectName ⏸ ─────────────┐  <- With waiting status
+│ 🤖 🌿main 50% ⚠Bash待ち[2m]  │  <- Shows waiting info inline
+└───────────────────────────────┘
+```
+
+**Agent Line Format:**
+```
+ ├ 📋 Plan         ✓ 25s  Read Edit +2
+ │  │              │  │    │         │
+ │  │              │  │    │         └─ Extra tool count
+ │  │              │  │    └─ Tool names (max 3)
+ │  │              │  └─ Duration
+ │  │              └─ Status (✓=done, ●=running)
+ │  └─ Agent type with icon
+ └─ Tree connector (├ or └)
 ```
 
 ### Tool Names (color-coded)

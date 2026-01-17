@@ -247,30 +247,44 @@ Width-based column count:
 
 Projects are distributed evenly across columns.
 
-#### Tree View Rendering
+#### Tree View Rendering (Hybrid Layout)
 
-The tree view is built using three main layers:
+The tree view uses a hybrid layout optimized for multi-agent monitoring:
 
-1. **Project Headers:** Status, source icon, name, branch, context, todo stats
-2. **Project Children:**
-   - Waiting indicators (if applicable)
-   - TODO lists (if any todos exist)
-   - Tool usage grouped by subagent
-3. **Tool Groups:**
-   - Task (subagent) calls with status and stats
-   - Individual tools under each task
+1. **Project Card Header:** Expand icon, name, status icon
+2. **Info Line:** Source icon, git branch, context %, todo stats, waiting status (collapsed view)
+3. **Alert Banner:** Colored background for waiting states (expanded view)
+4. **In-progress TODO:** Current task as a heading
+5. **Agent Lines:** One line per agent with tree structure
+6. **TODO Summary:** Horizontal layout with completed count and pending items
 
-**Visual Hierarchy:**
+**Visual Hierarchy (Expanded Card):**
 ```
-● Project Header
-├─ Waiting indicator (if idle)
-├─ 📋 TODOs
-│  ├─ ✓ Completed todo
-│  └─ ▶ In-progress todo
-└─ 🤖 Subagent Task
-   └─ Description
-      ├─ Bash     command
-      └─ Read     file.txt
+┌─ ▼ ProjectName ⏸ ─────────────┐
+│ 🤖 🌿main 45% ✓2○3            │  <- Info line
+│ ⚠ BASH待ち: git push [2m]    │  <- Alert banner (yellow bg)
+│ ▶ Implementing feature X      │  <- In-progress TODO heading
+│  ├ 📋 Plan         ✓ 25s  ... │  <- Completed agent (gray text)
+│  └ 🔍 Explore      ● 30s  ... │  <- Running agent (green ●)
+│ ✓3 ○Add tests ○Update docs    │  <- TODO summary (horizontal)
+└───────────────────────────────┘
+```
+
+**Agent Line Format:**
+```
+ └ 🔍 Explore      ● 30s  Grep Glob +2
+   ├─ Icon (agent type)
+   ├─ Name (12 chars max)
+   ├─ Status (●=running green, ✓=completed gray)
+   ├─ Duration
+   └─ Tool names (max 3) + extra count
+```
+
+**Collapsed Card (with waiting status):**
+```
+┌─ ▶ ProjectName ⏸ ─────────────┐
+│ 🤖 🌿main 50% ⚠Bash待ち[2m]  │  <- Waiting info inline
+└───────────────────────────────┘
 ```
 
 #### Color Scheme
